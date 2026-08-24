@@ -4,13 +4,20 @@ Talks to sub2api's Postgres directly. Imports accounts from
 sub2api.json / cpa.json / OAuth credential batches, stores OAuth
 secrets in a local vault, and re-authorizes accounts automatically
 when a 401-style auth failure shows up.
+
+All /api/* routes require the X-AutoAuth-Token header. The token is
+generated on first start, stored in data/config.json (mode 600), and
+printed to the log once.
 """
 
 import asyncio
+import contextlib
+import ipaddress
 import json
 import logging
 import os
 import re
+import secrets
 import time
 import uuid
 from datetime import datetime, timezone
@@ -20,7 +27,7 @@ import httpx
 import psycopg2
 import psycopg2.extras
 import uvicorn
-from fastapi import FastAPI, Body
+from fastapi import FastAPI, Body, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -29,6 +36,7 @@ from oauth_flow import run_oauth
 BASE = Path(__file__).resolve().parent
 DATA_DIR = Path(os.getenv("AUTOAUTH_DATA", str(BASE / "data")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+os.chmod(DATA_DIR, 0o700)
 VAULT_PATH = Path(os.getenv("AUTOAUTH_VAULT", str(DATA_DIR / "vault.json")))
 TASKS_PATH = DATA_DIR / "tasks.json"
 STATE_PATH = DATA_DIR / "state.json"
@@ -36,10 +44,45 @@ CONFIG_PATH = Path(os.getenv("AUTOAUTH_CONFIG", str(DATA_DIR / "config.json")))
 SUB2API_LOG = os.getenv("SUB2API_LOG", "/srv/sub2api/data/logs/sub2api.log")
 MONITOR_INTERVAL = int(os.getenv("AUTOAUTH_MONITOR_INTERVAL", "60"))
 REAUTH_COOLDOWN = int(os.getenv("AUTOAUTH_REAUTH_COOLDOWN", "600"))
+QUEUE_MAX = 100
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("workbench")
+
+app = FastAPI(title="sub2api AutoAuth", docs_url=None, redoc_url=None, openapi_url=None)
+app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+
+AUTH_PATTERNS = (
+    "401", "invalidated", "session has ended", "token revoked",
+    "unauthorized", "invalid_grant", "refresh_token_reused",
+    "authentication token", "signing in again",
+)
+
+VALID_CRED_KEYS = {
+    "access_token", "refresh_token", "id_token", "expires_at", "email",
+    "client_id", "chatgpt_account_id", "chatgpt_user_id", "organization_id",
+    "plan_type", "subscription_expires_at", "token_type", "auth_mode",
+}
 
 
 # ---------------------------------------------------------------------------
-# Config (initialized via setup wizard; env vars are bootstrap fallback)
+# Small file helpers (atomic, 0600)
+# ---------------------------------------------------------------------------
+
+def write_private(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+# ---------------------------------------------------------------------------
+# Config
 # ---------------------------------------------------------------------------
 
 def load_config():
@@ -52,8 +95,7 @@ def load_config():
 
 
 def save_config(cfg):
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False))
-    CONFIG_PATH.chmod(0o600)
+    write_private(CONFIG_PATH, json.dumps(cfg, indent=2, ensure_ascii=False))
 
 
 def current_dsn():
@@ -74,29 +116,53 @@ def is_initialized():
     return bool(load_config().get("initialized") and current_dsn())
 
 
-def mask_secret(text, keep=4):
-    if not text:
+def api_token():
+    cfg = load_config()
+    tok = cfg.get("api_token")
+    if not tok:
+        tok = secrets.token_urlsafe(24)
+        cfg["api_token"] = tok
+        save_config(cfg)
+        log.warning("=" * 60)
+        log.warning("AutoAuth API token (also in data/config.json): %s", tok)
+        log.warning("=" * 60)
+    return tok
+
+
+def mask_dsn(dsn):
+    if not dsn:
         return ""
-    if len(text) <= keep:
-        return "•" * len(text)
-    return text[:keep] + "•" * 6
+    if "://" in dsn:
+        return re.sub(r"(://[^:/@]+:)[^@]+(@)", r"\1••••••\2", dsn)
+    return re.sub(r"password=\S+", "password=••••••", dsn)
 
 
 def mask_proxy(url):
-    """Show scheme + host:port, hide userinfo."""
     if not url:
         return ""
     m = re.match(r"^(\w+)://(?:([^:@/]+):([^@]*)@)?(.+)$", url)
     if not m:
-        return mask_secret(url)
+        return "••••••"
     scheme, user, _pw, rest = m.groups()
     if user:
         return f"{scheme}://{user}:•••@{rest}"
     return f"{scheme}://{rest}"
 
 
-def mask_dsn(dsn):
-    return re.sub(r"password=\S+", "password=••••••", dsn or "")
+def unmask_dsn(dsn):
+    """Substitute the real password when the client echoes back the masked DSN."""
+    if "•••" not in dsn:
+        return dsn
+    old = current_dsn()
+    if "://" in old:
+        m = re.search(r"://[^:/@]+:([^@]+)@", old)
+        if m:
+            return re.sub(r"(://[^:/@]+:)[^@]+(@)", rf"\g<1>{m.group(1)}\g<2>", dsn)
+        return dsn
+    m = re.search(r"password=(\S+)", old)
+    if m:
+        return dsn.replace("password=••••••", f"password={m.group(1)}")
+    return dsn
 
 
 def normalize_proxy(raw):
@@ -105,6 +171,9 @@ def normalize_proxy(raw):
     if not raw:
         return ""
     if "://" in raw:
+        scheme = raw.split("://", 1)[0].lower()
+        if scheme not in ("http", "https", "socks5", "socks5h"):
+            raise ValueError("代理协议只支持 http/https/socks5")
         return raw
     if "@" in raw:
         return "http://" + raw
@@ -118,17 +187,42 @@ def normalize_proxy(raw):
         return f"http://{user}:{pw}@{host}:{port}"
     raise ValueError("无法识别的代理格式，支持 ip:port、ip:port:user:pass、user:pass@ip:port、protocol://…")
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-log = logging.getLogger("workbench")
 
-app = FastAPI(title="sub2api AutoAuth")
-app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+def quote_libpq(value):
+    return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
-AUTH_PATTERNS = (
-    "401", "invalidated", "session has ended", "token revoked",
-    "unauthorized", "invalid_grant", "refresh_token_reused",
-    "authentication token", "signing in again",
-)
+
+def compose_dsn(fields):
+    f = fields or {}
+    return (
+        f"host={quote_libpq(f.get('host', ''))} "
+        f"port={quote_libpq(f.get('port') or 5432)} "
+        f"dbname={quote_libpq(f.get('name') or 'sub2api')} "
+        f"user={quote_libpq(f.get('user') or 'sub2api')} "
+        f"password={quote_libpq(f.get('pass') or '')}"
+    )
+
+
+def resolve_dsn_payload(payload):
+    """DSN from explicit string, structured fields, or a discovery handle."""
+    handle = (payload or {}).get("discover_handle")
+    if handle:
+        entry = _discovery_cache.get(handle)
+        if entry and time.time() - entry["ts"] < 900:
+            return entry["dsn"], entry.get("meta") or {}
+        return None, {"error": "自动发现句柄已过期，请重新检测"}
+    if isinstance(payload.get("db"), dict):
+        fields = dict(payload["db"])
+        if not fields.get("pass"):
+            # empty password field = keep the saved one (quote-aware)
+            old = current_dsn()
+            m = re.search(r"password='((?:[^'\\]|\\.)*)'", old) or re.search(r"password=(\S+)", old)
+            if m:
+                fields["pass"] = m.group(1).replace("\\'", "'").replace("\\\\", "\\")
+        return compose_dsn(fields), {}
+    dsn = (payload.get("dsn") or "").strip()
+    return (unmask_dsn(dsn) if dsn else ""), {}
+
 
 # ---------------------------------------------------------------------------
 # DB
@@ -139,9 +233,10 @@ def db():
 
 
 def q_all(sql, args=()):
-    with db() as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(sql, args)
-        return [dict(r) for r in cur.fetchall()]
+    with contextlib.closing(db()) as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(sql, args)
+            return [dict(r) for r in cur.fetchall()]
 
 
 def q_one(sql, args=()):
@@ -150,13 +245,13 @@ def q_one(sql, args=()):
 
 
 def q_exec(sql, args=()):
-    with db() as conn, conn.cursor() as cur:
-        cur.execute(sql, args)
+    with contextlib.closing(db()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
         conn.commit()
 
 
 def _iso_from_any(value):
-    """Normalize expires_at-ish values to RFC3339 string or None."""
     if value in (None, "", 0):
         return None
     if isinstance(value, (int, float)):
@@ -170,31 +265,44 @@ def _iso_from_any(value):
         return None
 
 
+def valid_group_ids(group_ids):
+    if not group_ids:
+        return []
+    try:
+        ids = [int(g) for g in group_ids][:20]
+    except (TypeError, ValueError):
+        return []
+    rows = q_all(
+        "SELECT id FROM groups WHERE deleted_at IS NULL AND platform='openai' AND id = ANY(%s)",
+        (ids,),
+    )
+    return [r["id"] for r in rows]
+
+
 def set_account_groups(account_id, group_ids):
-    """Add group memberships (never removes existing ones)."""
     if not account_id:
         return
-    for gid in group_ids or []:
+    for gid in valid_group_ids(group_ids):
         try:
             q_exec(
                 "INSERT INTO account_groups (account_id, group_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
-                (account_id, int(gid)),
+                (account_id, gid),
             )
         except Exception as e:
             log.warning("set group %s on account %s: %s", gid, account_id, e)
 
 
 def upsert_account(email, creds, extra=None, name=None):
-    """Insert or update an openai/oauth account keyed by credentials.email."""
     existing = q_one(
         "SELECT id, credentials, extra FROM accounts "
         "WHERE deleted_at IS NULL AND platform='openai' AND type='oauth' "
         "AND credentials->>'email' = %s LIMIT 1",
         (email,),
     )
+    clean_creds = {k: v for k, v in creds.items() if k in VALID_CRED_KEYS}
     if existing:
         merged = dict(existing["credentials"] or {})
-        merged.update({k: v for k, v in creds.items() if v not in (None, "")})
+        merged.update({k: v for k, v in clean_creds.items() if v not in (None, "")})
         merged_extra = dict(existing["extra"] or {})
         if extra:
             merged_extra.update(extra)
@@ -205,12 +313,12 @@ def upsert_account(email, creds, extra=None, name=None):
             (json.dumps(merged), json.dumps(merged_extra), existing["id"]),
         )
         return existing["id"], "updated"
-    q_exec(
+    row = q_one(
         "INSERT INTO accounts (name, platform, type, credentials, extra, concurrency, "
-        "priority, status, schedulable) VALUES (%s,'openai','oauth',%s,%s,5,50,'active',true)",
-        (name or email, json.dumps(creds), json.dumps(extra or {})),
+        "priority, status, schedulable) VALUES (%s,'openai','oauth',%s,%s,5,50,'active',true) "
+        "RETURNING id",
+        (name or email, json.dumps(clean_creds), json.dumps(extra or {})),
     )
-    row = q_one("SELECT id FROM accounts WHERE credentials->>'email'=%s ORDER BY id DESC LIMIT 1", (email,))
     return (row["id"] if row else None), "created"
 
 
@@ -255,15 +363,14 @@ def vault_set(email, password, totp_secret):
         "added_at": datetime.now(timezone.utc).isoformat(),
     }
     VAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    VAULT_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False))
-    VAULT_PATH.chmod(0o600)
+    write_private(VAULT_PATH, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def vault_delete(email):
     data = vault_all()
     if email.strip().lower() in data:
         del data[email.strip().lower()]
-        VAULT_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False))
+        write_private(VAULT_PATH, json.dumps(data, indent=2, ensure_ascii=False))
         return True
     return False
 
@@ -277,6 +384,7 @@ task_order = []
 auth_queue = None
 reauth_cooldown = {}
 monitor_state = {"enabled": True, "last_run": None, "last_events": [], "last_log_ts": None}
+_discovery_cache = {}
 
 
 def _load_tasks():
@@ -296,7 +404,7 @@ def _load_tasks():
 def _save_tasks():
     try:
         keep = [tasks[tid] for tid in task_order[-100:]]
-        TASKS_PATH.write_text(json.dumps(keep, ensure_ascii=False, indent=1))
+        write_private(TASKS_PATH, json.dumps(keep, ensure_ascii=False, indent=1))
     except Exception:
         pass
 
@@ -351,8 +459,8 @@ async def auth_worker():
             task_done(tid, True, f"账号 {account_id} {action}")
             log.info("reauth ok: %s -> account %s", email, account_id)
         except Exception as e:
-            task_done(tid, False, str(e)[:300])
             log.warning("reauth failed: %s: %s", email, e)
+            task_done(tid, False, "授权失败，详情见服务端日志")
         finally:
             reauth_cooldown[email.lower()] = time.time()
             auth_queue.task_done()
@@ -364,7 +472,11 @@ def enqueue_reauth(email, source, kind="reauth", group_ids=None):
         if t["email"].lower() == email and t["status"] == "running":
             return None
     tid = new_task(kind, email, source)
-    auth_queue.put_nowait({"task_id": tid, "email": email, "kind": kind, "source": source, "group_ids": group_ids})
+    try:
+        auth_queue.put_nowait({"task_id": tid, "email": email, "kind": kind, "source": source, "group_ids": group_ids})
+    except asyncio.QueueFull:
+        task_done(tid, False, "队列已满")
+        return None
     return tid
 
 
@@ -440,7 +552,7 @@ async def monitor_loop():
     await asyncio.sleep(10)
     monitor_state["last_log_ts"] = datetime.now(timezone.utc)
     while True:
-        if monitor_state["enabled"]:
+        if monitor_state["enabled"] and is_initialized():
             try:
                 await monitor_tick()
             except Exception as e:
@@ -458,7 +570,7 @@ def _load_state():
 
 def _save_state():
     try:
-        STATE_PATH.write_text(json.dumps({"monitor_enabled": monitor_state["enabled"]}))
+        write_private(STATE_PATH, json.dumps({"monitor_enabled": monitor_state["enabled"]}))
     except Exception:
         pass
 
@@ -475,7 +587,7 @@ def parse_sub2api(payload, group_ids=None):
     else:
         raise ValueError("无法识别的 sub2api json 结构")
     out = []
-    for a in accounts:
+    for a in accounts[:200]:
         creds = dict(a.get("credentials") or {})
         email = creds.get("email") or (a.get("extra") or {}).get("email") or a.get("name") or ""
         email = email.strip()
@@ -502,7 +614,7 @@ def parse_sub2api(payload, group_ids=None):
 def parse_cpa(payload, group_ids=None):
     items = payload if isinstance(payload, list) else [payload]
     out = []
-    for d in items:
+    for d in items[:200]:
         email = (d.get("email") or "").strip()
         if not email or "@" not in email:
             out.append({"email": email or "(未知)", "ok": False, "msg": "缺少邮箱"})
@@ -528,24 +640,33 @@ def parse_cpa(payload, group_ids=None):
 
 
 # ---------------------------------------------------------------------------
-# API
+# Middleware & startup
 # ---------------------------------------------------------------------------
 
 @app.middleware("http")
-async def setup_guard(request, call_next):
+async def guard(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/api/") and not path.startswith("/api/setup"):
-        if not is_initialized():
+    if path.startswith("/api/"):
+        token = request.headers.get("X-AutoAuth-Token", "")
+        if not secrets.compare_digest(token, api_token()):
+            return JSONResponse({"ok": False, "msg": "未授权：缺少或错误的 API token"}, status_code=401)
+        if not is_initialized() and not path.startswith("/api/setup"):
             return JSONResponse({"needs_setup": True, "msg": "服务未初始化"}, status_code=428)
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; connect-src 'self'"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @app.on_event("startup")
 async def startup():
     global auth_queue
-    auth_queue = asyncio.Queue()
+    auth_queue = asyncio.Queue(maxsize=QUEUE_MAX)
     _load_tasks()
     _load_state()
+    api_token()
     asyncio.create_task(auth_worker())
     asyncio.create_task(monitor_loop())
 
@@ -555,10 +676,10 @@ async def startup():
 # ---------------------------------------------------------------------------
 
 def test_dsn(dsn):
-    with psycopg2.connect(dsn, connect_timeout=6) as conn, conn.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM accounts WHERE deleted_at IS NULL")
-        count = cur.fetchone()[0]
-    return count
+    with contextlib.closing(psycopg2.connect(dsn, connect_timeout=6)) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM accounts WHERE deleted_at IS NULL")
+            return cur.fetchone()[0]
 
 
 def docker_discover():
@@ -590,7 +711,7 @@ def docker_discover():
             dsn = f"host={ip} port=5432 dbname={dbname} user={user} password={password}"
             count = test_dsn(dsn)
             return {"container": name, "host": ip, "port": 5432, "dbname": dbname,
-                    "user": user, "password": password, "dsn": dsn, "account_count": count}
+                    "user": user, "dsn": dsn, "account_count": count}
         except Exception:
             continue
     return None
@@ -615,69 +736,76 @@ def api_discover_docker():
     found = docker_discover()
     if not found:
         return JSONResponse({"ok": False, "msg": "本机没找到运行中的 sub2api Postgres 容器"}, status_code=404)
-    return {"ok": True, **found}
+    handle = secrets.token_urlsafe(12)
+    _discovery_cache[handle] = {"dsn": found["dsn"], "ts": time.time(),
+                                "meta": {"container": found["container"], "discovered": "docker"}}
+    return {
+        "ok": True, "handle": handle, "container": found["container"],
+        "host": found["host"], "port": found["port"], "dbname": found["dbname"],
+        "user": found["user"], "account_count": found["account_count"],
+    }
 
 
 @app.post("/api/setup/test-db")
 def api_test_db(payload=Body(...)):
-    dsn = (payload.get("dsn") or "").strip()
-    if "•••" in dsn:
-        old = current_dsn()
-        m = re.search(r"password=(\S+)", old)
-        if m:
-            dsn = dsn.replace("password=••••••", f"password={m.group(1)}")
+    dsn, meta = resolve_dsn_payload(payload)
     if not dsn:
-        return JSONResponse({"ok": False, "msg": "DSN 为空"}, status_code=400)
+        return JSONResponse({"ok": False, "msg": meta.get("error") or "DSN 为空"}, status_code=400)
     try:
         count = test_dsn(dsn)
-        return {"ok": True, "account_count": count, "dsn": dsn}
-    except Exception as e:
-        return JSONResponse({"ok": False, "msg": str(e)[:200]}, status_code=400)
-
-
-def resolve_test_proxy(payload):
-    """Empty input in settings means 'test the saved proxy', not direct."""
-    if payload.get("use_current"):
-        return current_proxy()
-    return normalize_proxy(payload.get("proxy") or "")
+        return {"ok": True, "account_count": count}
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "连接失败，请检查地址、端口、库名和凭据"}, status_code=400)
 
 
 @app.post("/api/setup/test-proxy")
 async def api_test_proxy(payload=Body(...)):
-    try:
-        url = resolve_test_proxy(payload)
-    except ValueError as e:
-        return JSONResponse({"ok": False, "msg": str(e)}, status_code=400)
+    if payload.get("use_current"):
+        url = current_proxy()
+    else:
+        try:
+            url = normalize_proxy(payload.get("proxy") or "")
+        except ValueError as e:
+            return JSONResponse({"ok": False, "msg": str(e)}, status_code=400)
     if not url:
         return {"ok": True, "direct": True, "msg": "直连（不使用代理）"}
     try:
         t0 = time.time()
         async with httpx.AsyncClient(timeout=12, proxy=url) as c:
             r = await c.get("https://api.ipify.org")
+            r.raise_for_status()
             exit_ip = r.text.strip()
+        if not re.match(r"^[0-9a-fA-F:.%]{3,45}$", exit_ip):
+            raise ValueError("bad exit ip")
         latency = int((time.time() - t0) * 1000)
-        return {"ok": True, "latency_ms": latency, "exit_ip": exit_ip, "normalized": url}
-    except Exception as e:
-        return JSONResponse({"ok": False, "msg": str(e)[:200]}, status_code=400)
+        return {"ok": True, "latency_ms": latency, "exit_ip": exit_ip}
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "代理连接失败"}, status_code=400)
 
 
 @app.post("/api/setup/test-purity")
 async def api_test_purity(payload=Body(...)):
-    try:
-        url = resolve_test_proxy(payload)
-    except ValueError as e:
-        return JSONResponse({"ok": False, "msg": str(e)}, status_code=400)
+    if payload.get("use_current"):
+        url = current_proxy()
+    else:
+        try:
+            url = normalize_proxy(payload.get("proxy") or "")
+        except ValueError as e:
+            return JSONResponse({"ok": False, "msg": str(e)}, status_code=400)
     try:
         async with httpx.AsyncClient(timeout=12, proxy=url or None) as c:
-            exit_ip = (await c.get("https://api.ipify.org")).text.strip()
+            r = await c.get("https://api.ipify.org")
+            r.raise_for_status()
+            exit_ip = r.text.strip()
+        ipaddress.ip_address(exit_ip)
         async with httpx.AsyncClient(timeout=12) as c:
             r = await c.get(
-                f"http://ip-api.com/json/{exit_ip}",
+                f"https://ip-api.com/json/{exit_ip}",
                 params={"fields": "status,country,regionName,city,isp,org,as,proxy,hosting,query"},
             )
             info = r.json()
-    except Exception as e:
-        return JSONResponse({"ok": False, "msg": str(e)[:200]}, status_code=400)
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "纯度查询失败"}, status_code=400)
     if info.get("status") != "success":
         return JSONResponse({"ok": False, "msg": "IP 信息查询失败"}, status_code=502)
     hosting = bool(info.get("hosting"))
@@ -692,9 +820,10 @@ async def api_test_purity(payload=Body(...)):
         verdict, level = "住宅 / 家庭宽带 IP", "good"
         detail = "未被标记为机房或代理，适合上号"
     return {
-        "ok": True, "ip": exit_ip, "country": info.get("country", ""),
-        "region": info.get("regionName", ""), "city": info.get("city", ""),
-        "isp": info.get("isp", ""), "org": info.get("org", ""), "asn": info.get("as", ""),
+        "ok": True, "ip": exit_ip, "country": str(info.get("country", ""))[:60],
+        "region": str(info.get("regionName", ""))[:60], "city": str(info.get("city", ""))[:60],
+        "isp": str(info.get("isp", ""))[:120], "org": str(info.get("org", ""))[:120],
+        "asn": str(info.get("as", ""))[:120],
         "hosting": hosting, "proxy_flag": proxied,
         "verdict": verdict, "level": level, "detail": detail,
     }
@@ -703,19 +832,15 @@ async def api_test_purity(payload=Body(...)):
 @app.post("/api/setup/save")
 def api_setup_save(payload=Body(...)):
     cfg = load_config()
-    if "dsn" in payload:
-        dsn = (payload.get("dsn") or "").strip()
-        if "•••" in dsn:
-            m = re.search(r"password=(\S+)", current_dsn())
-            if m:
-                dsn = dsn.replace("password=••••••", f"password={m.group(1)}")
+    if "dsn" in payload or "db" in payload or "discover_handle" in payload:
+        dsn, meta = resolve_dsn_payload(payload)
         if not dsn:
-            return JSONResponse({"ok": False, "msg": "sub2api 数据库未配置"}, status_code=400)
+            return JSONResponse({"ok": False, "msg": meta.get("error") or "sub2api 数据库未配置"}, status_code=400)
         try:
             test_dsn(dsn)
-        except Exception as e:
-            return JSONResponse({"ok": False, "msg": f"数据库连不上：{str(e)[:150]}"}, status_code=400)
-        cfg["sub2api"] = {"dsn": dsn, "meta": payload.get("meta") or (cfg.get("sub2api") or {}).get("meta") or {}}
+        except Exception:
+            return JSONResponse({"ok": False, "msg": "数据库连不上，请检查配置"}, status_code=400)
+        cfg["sub2api"] = {"dsn": dsn, "meta": meta or (cfg.get("sub2api") or {}).get("meta") or {}}
     if "proxy" in payload:
         try:
             proxy_url = normalize_proxy(payload.get("proxy") or "")
@@ -726,6 +851,10 @@ def api_setup_save(payload=Body(...)):
     save_config(cfg)
     return {"ok": True}
 
+
+# ---------------------------------------------------------------------------
+# Pages & business API
+# ---------------------------------------------------------------------------
 
 @app.get("/", response_class=FileResponse)
 def index():
@@ -752,10 +881,7 @@ async def api_status():
     else:
         out["proxy"] = "直连"
     cache = Path.home() / ".cache/ms-playwright"
-    out["chromium"] = bool(cache.exists()) and (
-        any(cache.glob("chromium-*/chrome-linux*/chrome"))
-        or any(cache.glob("chromium-*/chrome-linux/chrome"))
-    )
+    out["chromium"] = bool(cache.exists()) and any(cache.glob("chromium-*/chrome-linux*/chrome"))
     return out
 
 
@@ -789,10 +915,8 @@ def api_accounts():
     vault = vault_all()
     for r in rows:
         r["has_vault"] = bool((r.get("email") or "").lower() in vault)
-        r["expires_at"] = str(r["expires_at"] or "")
-        r["last_used_at"] = str(r["last_used_at"] or "")
-        r["updated_at"] = str(r["updated_at"] or "")
-        r["temp_unschedulable_until"] = str(r["temp_unschedulable_until"] or "")
+        for k in ("expires_at", "last_used_at", "updated_at", "temp_unschedulable_until"):
+            r[k] = str(r[k] or "")
     return {"accounts": rows}
 
 
@@ -805,7 +929,7 @@ def api_reauth(account_id: int):
         return JSONResponse({"ok": False, "msg": "凭证库中没有该账号的密码/2FA，请先在导入页添加"}, status_code=400)
     tid = enqueue_reauth(row["email"], source="手动")
     if not tid:
-        return {"ok": False, "msg": "该账号已有进行中的授权任务"}
+        return {"ok": False, "msg": "该账号已有进行中的授权任务或队列已满"}
     return {"ok": True, "task_id": tid}
 
 
@@ -816,11 +940,11 @@ def api_import_oauth(payload=Body(...)):
     if not isinstance(items, list) or not items:
         return JSONResponse({"ok": False, "msg": "空列表"}, status_code=400)
     results = []
-    for it in items:
+    for it in items[:50]:
         email = (it.get("email") or "").strip().lower()
         password = it.get("password") or ""
         totp = it.get("2fa") or it.get("totp_secret") or it.get("totp") or ""
-        if not email or "@" not in email:
+        if not email or "@" not in email or len(email) > 254:
             results.append({"email": email or "(空)", "ok": False, "msg": "邮箱无效"})
             continue
         if not password or not totp:

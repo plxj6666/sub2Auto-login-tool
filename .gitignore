@@ -4,6 +4,8 @@ config.json
 vault.json
 tasks.json
 state.json
+.env
+*.log
 
 # Python
 __pycache__/

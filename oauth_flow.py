@@ -1,12 +1,14 @@
 """OpenAI OAuth browser flow (full Chromium, proxy-friendly).
 
-Verified on the Japan relay through the Japan-Hysteria2 exit:
-headless_shell gets 403 from Cloudflare on POST, full chromium passes.
+Verified against Cloudflare: Playwright's headless shell gets a 403 on
+the login POST, while the full Chromium build passes. Always launch with
+channel="chromium".
 """
 
 import asyncio
 import base64
 import hashlib
+import os
 import secrets
 import time
 from urllib.parse import parse_qs, urlparse
@@ -36,6 +38,21 @@ def _pkce_pair():
     return verifier, challenge
 
 
+def _playwright_proxy(url):
+    """Split userinfo out of the proxy URL — Chromium ignores it in `server`."""
+    u = urlparse(url)
+    if not u.hostname:
+        return {"server": url, "bypass": "localhost;127.0.0.1"}
+    server = f"{u.scheme}://{u.hostname}"
+    if u.port:
+        server += f":{u.port}"
+    out = {"server": server, "bypass": "localhost;127.0.0.1"}
+    if u.username:
+        out["username"] = u.username
+        out["password"] = u.password or ""
+    return out
+
+
 async def _solve_turnstile(page):
     for sel in ('iframe[src*="challenges"]', 'iframe[src*="turnstile"]', 'div[role="checkbox"]'):
         try:
@@ -60,19 +77,29 @@ async def _fill(page, selector, value):
     await asyncio.sleep(0.3)
 
 
+def _callback_code(url, expected_state):
+    """Exact callback match + state verification."""
+    if not url.startswith(REDIRECT_URI):
+        return None
+    qs = parse_qs(urlparse(url).query)
+    if qs.get("state", [None])[0] != expected_state:
+        return None
+    return qs.get("code", [None])[0]
+
+
 async def run_oauth(email, password, totp_secret, proxy="", headless=True, log=print):
     verifier, challenge = _pkce_pair()
     state = secrets.token_hex(16)
     auth_url = AUTH_URL.format(challenge=challenge, state=state)
 
-    launch_args = {
-        "headless": headless,
-        "channel": "chromium",
-        "args": ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage",
-                 "--disable-blink-features=AutomationControlled"],
-    }
+    args = ["--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"]
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        # Chromium refuses to start as root without these; prefer a non-root user.
+        args += ["--no-sandbox", "--disable-setuid-sandbox"]
+
+    launch_args = {"headless": headless, "channel": "chromium", "args": args}
     if proxy:
-        launch_args["proxy"] = {"server": proxy, "bypass": "localhost;127.0.0.1"}
+        launch_args["proxy"] = _playwright_proxy(proxy)
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(**launch_args)
@@ -90,8 +117,9 @@ async def run_oauth(email, password, totp_secret, proxy="", headless=True, log=p
         captured = {"code": None}
 
         def on_request(req):
-            if "localhost:1455/auth/callback" in req.url and "code=" in req.url:
-                captured["code"] = parse_qs(urlparse(req.url).query).get("code", [None])[0]
+            code = _callback_code(req.url, state)
+            if code:
+                captured["code"] = code
 
         page.on("request", on_request)
         try:
@@ -171,14 +199,12 @@ async def run_oauth(email, password, totp_secret, proxy="", headless=True, log=p
                 code = captured["code"]
                 if code:
                     break
-                url = page.url
-                if "localhost:1455/auth/callback" in url and "code=" in url:
-                    code = parse_qs(urlparse(url).query).get("code", [None])[0]
+                code = _callback_code(page.url, state)
+                if code:
                     break
                 await asyncio.sleep(1)
             if not code:
-                body = (await page.text_content("body") or "")[:300]
-                raise RuntimeError(f"未拿到回调 code，页面片段: {body}")
+                raise RuntimeError("未拿到回调 code（页面未跳转到授权回调）")
 
             log("换取 token")
             import httpx
@@ -194,7 +220,7 @@ async def run_oauth(email, password, totp_secret, proxy="", headless=True, log=p
                     "code_verifier": verifier,
                 })
                 if resp.status_code != 200:
-                    raise RuntimeError(f"token 交换失败 {resp.status_code}: {resp.text[:200]}")
+                    raise RuntimeError(f"token 交换失败（HTTP {resp.status_code}）")
                 data = resp.json()
 
             return {

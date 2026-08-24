@@ -58,7 +58,12 @@ bash install.sh
 ./.venv/bin/python app.py
 ```
 
-打开 `http://127.0.0.1:8788`，按向导完成两步配置即可。
+打开 `http://127.0.0.1:8788`。首次启动会生成 API token 并打印在日志里（也保存在 `data/config.json` 的 `api_token` 字段），在门禁页输入后进入初始化向导，两步完成配置。
+
+```bash
+# 查看 token
+grep api_token data/config.json
+```
 
 ### systemd 常驻
 
@@ -91,9 +96,11 @@ user2@example.com|AnotherPassword|JBSWY3DPEHPK3PXQ
 
 ## 安全说明
 
-- 默认只监听 `127.0.0.1`。如需公网访问，务必在反向代理上加认证（如 nginx basic auth），凭证库里有明文密码和 2FA 种子
-- `data/` 目录（config.json / vault.json / tasks.json）权限应为 600，且已被 `.gitignore` 排除
+- **所有 `/api/*` 接口都需要 `X-AutoAuth-Token`**。token 在首次启动时自动生成，打印一次到日志，并保存在 `data/config.json`（权限 600）。前端门禁页输入后会存在浏览器 localStorage
+- 默认只监听 `127.0.0.1`。公网暴露时务必用 TLS + 反向代理认证（示例 `deploy/nginx.example.conf`），反向代理认证是应用内 token 之外的补充，不是替代
+- `data/` 目录权限 700，运行时文件（config.json / vault.json / tasks.json / state.json）写入即 600，且已被 `.gitignore` 排除
 - 凭证库按邮箱匹配，401 监控只会自动重授权凭证库里有的账号
+- 建议用独立用户运行（见 `deploy/autoauth-web.service` 的加固示例）
 
 ## 配置项（环境变量）
 

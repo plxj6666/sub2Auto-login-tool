@@ -1,0 +1,57 @@
+:root { color-scheme: dark; }
+body { background: #09090b; font-family: -apple-system, "SF Pro SC", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif; }
+.card { background: #101013; border: 1px solid #232326; border-radius: 14px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px;
+        font-size: 12px; border: 1px solid #2a2a2e; background: #141416; color: #a1a1aa;
+        white-space: nowrap; }
+.pill .dot { width: 7px; height: 7px; border-radius: 99px; }
+.dot-ok { background: #34d399; box-shadow: 0 0 8px #34d39966; }
+.dot-bad { background: #f87171; box-shadow: 0 0 8px #f8717166; }
+.dot-warn { background: #fbbf24; box-shadow: 0 0 8px #fbbf2466; }
+.dot-off { background: #52525b; }
+.tab-btn { padding: 8px 18px; border-radius: 10px; font-size: 14px; color: #a1a1aa; transition: all .15s; }
+.tab-btn:hover { color: #e4e4e7; }
+.tab-btn.active { background: #1c1c1f; color: #fafafa; box-shadow: inset 0 0 0 1px #2e2e33; }
+.btn { padding: 7px 16px; border-radius: 9px; font-size: 13px; font-weight: 500; transition: all .15s;
+       border: 1px solid #2e2e33; background: #18181b; color: #d4d4d8; }
+.btn:hover { background: #232326; border-color: #3f3f46; }
+.btn:disabled { opacity: .35; cursor: not-allowed; }
+.btn-primary { background: #059669; border-color: #059669; color: #ecfdf5; }
+.btn-primary:hover { background: #10b981; border-color: #10b981; }
+.btn-danger:hover { border-color: #7f1d1d; color: #fca5a5; }
+.badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 500; }
+.badge-plus { background: #312e8144; color: #a5b4fc; border: 1px solid #4338ca55; }
+.badge-pro { background: #4c1d9544; color: #c4b5fd; border: 1px solid #6d28d955; }
+.badge-free { background: #27272a; color: #a1a1aa; border: 1px solid #3f3f46; }
+.badge-vault { background: #052e1644; color: #6ee7b7; border: 1px solid #05966944; }
+.badge-src { background: #1c1c1f; color: #a1a1aa; border: 1px solid #2e2e33; }
+input[type=text], input[type=password], textarea, select {
+  background: #0c0c0e; border: 1px solid #27272a; border-radius: 9px; padding: 8px 12px;
+  font-size: 13px; color: #e4e4e7; outline: none; transition: border .15s; width: 100%;
+}
+input:focus, textarea:focus { border-color: #059669; }
+textarea { font-family: "SF Mono", Menlo, monospace; font-size: 12px; line-height: 1.6; }
+table { border-collapse: collapse; width: 100%; }
+th { text-align: left; font-size: 11px; font-weight: 500; color: #71717a; text-transform: uppercase;
+     letter-spacing: .06em; padding: 10px 14px; border-bottom: 1px solid #1f1f22; }
+td { padding: 12px 14px; font-size: 13px; border-bottom: 1px solid #161618; vertical-align: middle; }
+tr:hover td { background: #13131555; }
+.toast { animation: slidein .25s ease; }
+@keyframes slidein { from { transform: translateY(-8px); opacity: 0; } to { transform: none; opacity: 1; } }
+.spinner { width: 14px; height: 14px; border: 2px solid #3f3f46; border-top-color: #34d399;
+           border-radius: 99px; animation: spin .7s linear infinite; display: inline-block; }
+@keyframes spin { to { transform: rotate(360deg); } }
+details.logs summary { cursor: pointer; color: #71717a; font-size: 12px; }
+details.logs pre { background: #0c0c0e; border: 1px solid #1f1f22; border-radius: 9px;
+                   padding: 10px 12px; margin-top: 8px; font-size: 11.5px; color: #a1a1aa;
+                   max-height: 220px; overflow: auto; white-space: pre-wrap; }
+.switch { position: relative; width: 38px; height: 21px; background: #27272a; border-radius: 99px;
+          cursor: pointer; transition: background .2s; border: none; }
+.switch.on { background: #059669; }
+.switch::after { content: ""; position: absolute; top: 2.5px; left: 3px; width: 16px; height: 16px;
+                 border-radius: 99px; background: #fafafa; transition: transform .2s; }
+.switch.on::after { transform: translateX(16px); }
+.drop-zone { border: 1.5px dashed #2e2e33; border-radius: 12px; transition: all .15s; }
+.drop-zone.drag { border-color: #059669; background: #05966911; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #27272a; border-radius: 8px; }

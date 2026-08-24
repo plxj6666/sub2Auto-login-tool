@@ -11,6 +11,21 @@ Environment=AUTOAUTH_PORT=8788
 # Optional overrides (defaults shown):
 # Environment=AUTOAUTH_DATA=/opt/sub2api-autoauth/data
 # Environment=SUB2API_LOG=/srv/sub2api/data/logs/sub2api.log
+
+# Run as a dedicated user. It only needs: read access to the repo,
+# write access to AUTOAUTH_DATA, read access to SUB2API_LOG, and — for
+# "discover local Docker" — membership in the docker group.
+User=autoauth
+Group=autoauth
+# SupplementaryGroups=docker
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/sub2api-autoauth/data
+ProtectHome=true
+LimitCORE=0
+
 ExecStart=/opt/sub2api-autoauth/.venv/bin/python /opt/sub2api-autoauth/app.py
 Restart=on-failure
 RestartSec=5

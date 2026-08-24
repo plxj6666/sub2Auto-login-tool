@@ -1,0 +1,19 @@
+[Unit]
+Description=AutoAuth workbench for sub2api
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust to your install path
+WorkingDirectory=/opt/sub2api-autoauth
+Environment=AUTOAUTH_PORT=8788
+# Optional overrides (defaults shown):
+# Environment=AUTOAUTH_DATA=/opt/sub2api-autoauth/data
+# Environment=SUB2API_LOG=/srv/sub2api/data/logs/sub2api.log
+ExecStart=/opt/sub2api-autoauth/.venv/bin/python /opt/sub2api-autoauth/app.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

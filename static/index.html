@@ -1,0 +1,990 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AutoAuth · sub2api 账号工作台</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  :root { color-scheme: dark; }
+  body { background: #09090b; font-family: -apple-system, "SF Pro SC", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif; }
+  .card { background: #101013; border: 1px solid #232326; border-radius: 14px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px;
+          font-size: 12px; border: 1px solid #2a2a2e; background: #141416; color: #a1a1aa;
+          white-space: nowrap; }
+  .pill .dot { width: 7px; height: 7px; border-radius: 99px; }
+  .dot-ok { background: #34d399; box-shadow: 0 0 8px #34d39966; }
+  .dot-bad { background: #f87171; box-shadow: 0 0 8px #f8717166; }
+  .dot-warn { background: #fbbf24; box-shadow: 0 0 8px #fbbf2466; }
+  .dot-off { background: #52525b; }
+  .tab-btn { padding: 8px 18px; border-radius: 10px; font-size: 14px; color: #a1a1aa; transition: all .15s; }
+  .tab-btn:hover { color: #e4e4e7; }
+  .tab-btn.active { background: #1c1c1f; color: #fafafa; box-shadow: inset 0 0 0 1px #2e2e33; }
+  .btn { padding: 7px 16px; border-radius: 9px; font-size: 13px; font-weight: 500; transition: all .15s;
+         border: 1px solid #2e2e33; background: #18181b; color: #d4d4d8; }
+  .btn:hover { background: #232326; border-color: #3f3f46; }
+  .btn:disabled { opacity: .35; cursor: not-allowed; }
+  .btn-primary { background: #059669; border-color: #059669; color: #ecfdf5; }
+  .btn-primary:hover { background: #10b981; border-color: #10b981; }
+  .btn-danger:hover { border-color: #7f1d1d; color: #fca5a5; }
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 500; }
+  .badge-plus { background: #312e8144; color: #a5b4fc; border: 1px solid #4338ca55; }
+  .badge-pro { background: #4c1d9544; color: #c4b5fd; border: 1px solid #6d28d955; }
+  .badge-free { background: #27272a; color: #a1a1aa; border: 1px solid #3f3f46; }
+  .badge-vault { background: #052e1644; color: #6ee7b7; border: 1px solid #05966944; }
+  .badge-src { background: #1c1c1f; color: #a1a1aa; border: 1px solid #2e2e33; }
+  input[type=text], input[type=password], textarea, select {
+    background: #0c0c0e; border: 1px solid #27272a; border-radius: 9px; padding: 8px 12px;
+    font-size: 13px; color: #e4e4e7; outline: none; transition: border .15s; width: 100%;
+  }
+  input:focus, textarea:focus { border-color: #059669; }
+  textarea { font-family: "SF Mono", Menlo, monospace; font-size: 12px; line-height: 1.6; }
+  table { border-collapse: collapse; width: 100%; }
+  th { text-align: left; font-size: 11px; font-weight: 500; color: #71717a; text-transform: uppercase;
+       letter-spacing: .06em; padding: 10px 14px; border-bottom: 1px solid #1f1f22; }
+  td { padding: 12px 14px; font-size: 13px; border-bottom: 1px solid #161618; vertical-align: middle; }
+  tr:hover td { background: #13131555; }
+  .toast { animation: slidein .25s ease; }
+  @keyframes slidein { from { transform: translateY(-8px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .spinner { width: 14px; height: 14px; border: 2px solid #3f3f46; border-top-color: #34d399;
+             border-radius: 99px; animation: spin .7s linear infinite; display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  details.logs summary { cursor: pointer; color: #71717a; font-size: 12px; }
+  details.logs pre { background: #0c0c0e; border: 1px solid #1f1f22; border-radius: 9px;
+                     padding: 10px 12px; margin-top: 8px; font-size: 11.5px; color: #a1a1aa;
+                     max-height: 220px; overflow: auto; white-space: pre-wrap; }
+  .switch { position: relative; width: 38px; height: 21px; background: #27272a; border-radius: 99px;
+            cursor: pointer; transition: background .2s; border: none; }
+  .switch.on { background: #059669; }
+  .switch::after { content: ""; position: absolute; top: 2.5px; left: 3px; width: 16px; height: 16px;
+                   border-radius: 99px; background: #fafafa; transition: transform .2s; }
+  .switch.on::after { transform: translateX(16px); }
+  .drop-zone { border: 1.5px dashed #2e2e33; border-radius: 12px; transition: all .15s; }
+  .drop-zone.drag { border-color: #059669; background: #05966911; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: #27272a; border-radius: 8px; }
+</style>
+</head>
+<body class="text-zinc-200 min-h-screen">
+
+<div class="max-w-6xl mx-auto px-6 py-8">
+
+  <!-- Header -->
+  <header class="flex items-center justify-between mb-8">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
+        <div class="w-3.5 h-3.5 rounded-full bg-emerald-400" style="box-shadow:0 0 12px #34d399"></div>
+      </div>
+      <div>
+        <h1 class="text-lg font-semibold text-zinc-50 tracking-tight">AutoAuth 工作台</h1>
+        <p class="text-xs text-zinc-500">sub2api 账号导入 · 401 监控 · 自动重新授权</p>
+      </div>
+    </div>
+    <div class="flex items-center gap-2" id="status-pills">
+      <span class="pill"><span class="dot dot-off" id="dot-db"></span>数据库</span>
+      <span class="pill"><span class="dot dot-off" id="dot-proxy"></span><span id="proxy-text">代理</span></span>
+      <span class="pill"><span class="dot dot-off" id="dot-chromium"></span>Chromium</span>
+      <span class="pill" style="cursor:pointer" id="monitor-pill" title="点击开关监控">
+        <span class="dot dot-off" id="dot-monitor"></span>监控
+      </span>
+    </div>
+  </header>
+
+  <!-- Tabs -->
+  <nav class="flex gap-1 mb-6 bg-[#0e0e10] border border-[#1f1f22] rounded-xl p-1 w-fit">
+    <button class="tab-btn active" data-tab="accounts">账号</button>
+    <button class="tab-btn" data-tab="import">导入</button>
+    <button class="tab-btn" data-tab="vault">凭证库</button>
+    <button class="tab-btn" data-tab="tasks">任务</button>
+    <button class="tab-btn" data-tab="settings">设置</button>
+  </nav>
+
+  <!-- Accounts -->
+  <section id="tab-accounts">
+    <div class="card p-4 mb-5">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <input type="text" id="account-search" placeholder="搜索邮箱 / 名称…" class="w-64">
+          <span class="text-xs text-zinc-500" id="account-count"></span>
+        </div>
+        <div class="flex gap-2">
+          <button class="btn" id="btn-batch-reauth">批量重新授权</button>
+          <button class="btn" id="btn-refresh-accounts">刷新</button>
+        </div>
+      </div>
+    </div>
+    <div id="accounts-groups" class="space-y-5"></div>
+  </section>
+
+  <!-- Import -->
+  <section id="tab-import" class="hidden space-y-5">
+
+    <div class="card p-5">
+      <div class="flex items-start justify-between mb-1">
+        <div>
+          <h3 class="font-medium text-zinc-100">OAuth 账号 <span class="badge badge-vault ml-1">可自动重授权</span></h3>
+          <p class="text-xs text-zinc-500 mt-1">粘贴号商发的账号串，每行一个，自动识别邮箱 / 密码 / 2FA。支持 <code class="text-zinc-400">----</code>、<code class="text-zinc-400">|</code>、制表符、分号等分隔，字段顺序不限。</p>
+        </div>
+      </div>
+      <textarea id="smart-input" rows="4" class="mt-4" placeholder="user@example.com----YourPassword----JBSWY3DPEHPK3PXP"></textarea>
+      <div id="smart-preview" class="mt-3"></div>
+      <div class="mt-3">
+        <p class="text-xs text-zinc-500 mb-2">加入分组（可多选，不选则留在未分组）</p>
+        <div class="flex flex-wrap gap-2 group-picker" data-for="oauth"></div>
+      </div>
+      <div class="flex items-center justify-between mt-3">
+        <span class="text-xs text-zinc-600" id="smart-hint">凭证仅保存在本机 vault.json（权限 600）</span>
+        <button class="btn btn-primary" id="btn-smart-import" disabled>导入并授权</button>
+      </div>
+      <details class="mt-4">
+        <summary class="text-xs text-zinc-500 cursor-pointer hover:text-zinc-300">手动录入 / 原始 JSON 方式</summary>
+        <div class="grid grid-cols-3 gap-2 mt-3">
+          <input type="text" id="oauth-email" placeholder="邮箱">
+          <input type="password" id="oauth-password" placeholder="密码">
+          <input type="text" id="oauth-totp" placeholder="2FA 种子（base32）">
+        </div>
+        <div class="flex justify-end mt-2">
+          <button class="btn" id="btn-oauth-add">加入待导入列表</button>
+        </div>
+        <div id="oauth-staging" class="mt-3 space-y-1.5"></div>
+        <p class="text-xs text-zinc-500 mb-2 mt-4">批量 JSON：<code class="text-zinc-400">[{"email":"…","password":"…","2fa":"…"}, …]</code></p>
+        <textarea id="oauth-json" rows="3" placeholder='[{"email":"a@b.com","password":"xxx","2fa":"BASE32…"}]'></textarea>
+        <div class="flex justify-end mt-2">
+          <button class="btn" id="btn-oauth-import">按 JSON 导入并授权</button>
+        </div>
+      </details>
+      <div id="oauth-results" class="mt-3 space-y-1"></div>
+      <div id="oauth-progress" class="hidden mt-4">
+        <div class="flex items-center justify-between text-xs text-zinc-400 mb-2">
+          <span id="oauth-progress-label">授权进行中…</span>
+          <span id="oauth-progress-count"></span>
+        </div>
+        <div class="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+          <div id="oauth-progress-bar" class="h-full bg-emerald-500 rounded-full transition-all duration-500" style="width:0%"></div>
+        </div>
+        <div id="oauth-progress-rows" class="mt-3 space-y-1.5"></div>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 gap-5">
+      <div class="card p-5">
+        <h3 class="font-medium text-zinc-100 mb-1">sub2api JSON</h3>
+        <p class="text-xs text-zinc-500 mb-3">支持 <code>{accounts:[…]}</code> 或纯数组，按邮箱去重更新。</p>
+        <div class="drop-zone p-4 text-center text-xs text-zinc-500 mb-3" data-target="sub2api-file">
+          拖入 .json 文件，或点击选择<input type="file" id="sub2api-file" accept=".json" class="hidden">
+        </div>
+        <textarea id="sub2api-json" rows="5" placeholder='{"accounts":[{"name":"…","credentials":{"access_token":"…","refresh_token":"…"}}]}'></textarea>
+        <div class="mt-3">
+          <p class="text-xs text-zinc-500 mb-2">加入分组</p>
+          <div class="flex flex-wrap gap-2 group-picker" data-for="sub2api"></div>
+        </div>
+        <div class="flex justify-end mt-3"><button class="btn btn-primary" id="btn-sub2api-import">导入</button></div>
+        <div id="sub2api-results" class="mt-3 space-y-1"></div>
+      </div>
+
+      <div class="card p-5">
+        <h3 class="font-medium text-zinc-100 mb-1">CPA JSON</h3>
+        <p class="text-xs text-zinc-500 mb-3">单个对象或数组，字段 <code>email / access_token / refresh_token / id_token / account_id / expired</code>。</p>
+        <div class="drop-zone p-4 text-center text-xs text-zinc-500 mb-3" data-target="cpa-file">
+          拖入 .json 文件，或点击选择<input type="file" id="cpa-file" accept=".json" class="hidden">
+        </div>
+        <textarea id="cpa-json" rows="5" placeholder='{"type":"codex","email":"…","access_token":"…","refresh_token":"…"}'></textarea>
+        <div class="mt-3">
+          <p class="text-xs text-zinc-500 mb-2">加入分组</p>
+          <div class="flex flex-wrap gap-2 group-picker" data-for="cpa"></div>
+        </div>
+        <div class="flex justify-end mt-3"><button class="btn btn-primary" id="btn-cpa-import">导入</button></div>
+        <div id="cpa-results" class="mt-3 space-y-1"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Vault -->
+  <section id="tab-vault" class="hidden">
+    <div class="card p-5">
+      <div class="flex items-center justify-between mb-4">
+        <div>
+          <h3 class="font-medium text-zinc-100">凭证库</h3>
+          <p class="text-xs text-zinc-500 mt-1">OAuth 账号的密码与 2FA 种子。401 监控只会自动重授权这里有的账号。</p>
+        </div>
+        <button class="btn" id="btn-refresh-vault">刷新</button>
+      </div>
+      <table>
+        <thead><tr><th>邮箱</th><th>密码</th><th>2FA</th><th>加入时间</th><th class="text-right">操作</th></tr></thead>
+        <tbody id="vault-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Tasks -->
+  <section id="tab-tasks" class="hidden">
+    <div class="card p-5">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="font-medium text-zinc-100">授权任务</h3>
+        <span class="text-xs text-zinc-500" id="tasks-hint">每 2 秒自动刷新</span>
+      </div>
+      <div id="tasks-list" class="space-y-2.5"></div>
+    </div>
+  </section>
+
+  <!-- Settings -->
+  <section id="tab-settings" class="hidden space-y-5">
+    <div class="card p-5">
+      <h3 class="font-medium text-zinc-100 mb-1">sub2api 连接</h3>
+      <p class="text-xs text-zinc-500 mb-3">当前连接：<code class="text-zinc-400" id="s-dsn-current">…</code></p>
+      <div class="flex gap-2 mb-3">
+        <button class="btn" id="s-btn-discover">自动检测本机 Docker</button>
+        <button class="btn" id="s-btn-testdb">测试连接</button>
+      </div>
+      <div class="grid grid-cols-5 gap-2">
+        <input type="text" id="s-db-host" placeholder="主机">
+        <input type="text" id="s-db-port" placeholder="端口 5432">
+        <input type="text" id="s-db-name" placeholder="库名 sub2api">
+        <input type="text" id="s-db-user" placeholder="用户">
+        <input type="password" id="s-db-pass" placeholder="密码（留空不改）">
+      </div>
+      <div id="s-db-result" class="mt-2 text-xs"></div>
+      <div class="flex justify-end mt-3"><button class="btn btn-primary" id="s-btn-save-db">保存连接</button></div>
+    </div>
+
+    <div class="card p-5">
+      <h3 class="font-medium text-zinc-100 mb-1">上号代理</h3>
+      <p class="text-xs text-zinc-500 mb-3">当前出口：<code class="text-zinc-400" id="s-proxy-current">…</code></p>
+      <input type="text" id="s-proxy-input" placeholder="留空则测试当前已保存的代理；或输入新代理 ip:port:user:pass / socks5://…">
+      <label class="flex items-center gap-2 mt-2 text-xs text-zinc-500 cursor-pointer">
+        <input type="checkbox" id="s-proxy-direct" class="accent-emerald-500"> 不使用代理（直连，机房 IP 可能被 Cloudflare 拦截）
+      </label>
+      <div class="flex gap-2 mt-3">
+        <button class="btn" id="s-btn-proxy-latency">测试延迟</button>
+        <button class="btn" id="s-btn-proxy-purity">测试 IP 纯度</button>
+      </div>
+      <div id="s-proxy-result" class="mt-3"></div>
+      <details class="mt-3">
+        <summary class="text-xs text-zinc-500 cursor-pointer hover:text-zinc-300">检测说明：上号成功的判定准则</summary>
+        <div class="mt-2 text-xs text-zinc-500 leading-relaxed space-y-1.5 border border-[#1f1f22] rounded-xl p-3.5 bg-[#0c0c0e]">
+          <p><span class="text-zinc-300">1. IP 纯度只是参考项。</span>住宅 IP 最稳；机房 IP 会被 Cloudflare 按信誉在登录 POST 时拦截。本工具使用完整版 Chromium 浏览器指纹（而非 headless shell），能缓解一部分机房 IP 的拦截，但不保证所有机房 IP 都能过。</p>
+          <p><span class="text-zinc-300">2. IP 一致性。</span>授权时用的出口 IP 应尽量与账号日常调用的出口一致，降低风控关联；多账号不要共用同一个住宅 IP 上号。</p>
+          <p><span class="text-zinc-300">3. 2FA 只支持 TOTP 种子</span>（base32 字符串）。短信、邮箱验证码、推送确认类二次验证无法自动化。</p>
+          <p><span class="text-zinc-300">4. 以实际上号结果为准。</span>延迟和纯度检测都只是前置参考，最终准则是导入后那一次真实 OAuth 授权是否成功——任务页的日志会写明每一步卡在哪。</p>
+        </div>
+      </details>
+      <div class="flex justify-end mt-3"><button class="btn btn-primary" id="s-btn-save-proxy">保存代理</button></div>
+    </div>
+
+    <div class="card p-5">
+      <h3 class="font-medium text-zinc-100 mb-1">401 监控</h3>
+      <div class="flex items-center justify-between mt-3">
+        <span class="text-sm text-zinc-400">自动检测并重新授权（每 <span id="s-monitor-interval">60</span> 秒）</span>
+        <button class="switch" id="s-monitor-switch"></button>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<!-- Setup wizard -->
+<div id="setup-wizard" class="hidden fixed inset-0 z-40 bg-[#09090b] overflow-auto">
+  <div class="max-w-xl mx-auto py-14 px-6">
+    <div class="flex items-center gap-3 mb-2">
+      <div class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
+        <div class="w-3.5 h-3.5 rounded-full bg-emerald-400" style="box-shadow:0 0 12px #34d399"></div>
+      </div>
+      <div>
+        <h1 class="text-lg font-semibold text-zinc-50 tracking-tight">AutoAuth 初始化</h1>
+        <p class="text-xs text-zinc-500">两步完成基础配置：连接 sub2api，配置上号代理</p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2 my-6 text-xs">
+      <span id="w-step1-dot" class="pill"><span class="dot dot-warn"></span>1. sub2api 连接</span>
+      <span class="text-zinc-700">—</span>
+      <span id="w-step2-dot" class="pill"><span class="dot dot-off"></span>2. 上号代理</span>
+    </div>
+
+    <div id="w-step-1" class="card p-5">
+      <h3 class="font-medium text-zinc-100 mb-1">连接 sub2api</h3>
+      <p class="text-xs text-zinc-500 mb-4">工作台直接读写 sub2api 的 Postgres。部署在同一台机器时可以自动发现。</p>
+      <button class="btn w-full mb-3" id="w-btn-discover">自动检测本机 Docker 中的 sub2api</button>
+      <div class="grid grid-cols-2 gap-2">
+        <input type="text" id="w-db-host" placeholder="主机，如 127.0.0.1">
+        <input type="text" id="w-db-port" placeholder="端口，默认 5432">
+        <input type="text" id="w-db-name" placeholder="库名，默认 sub2api">
+        <input type="text" id="w-db-user" placeholder="用户，默认 sub2api">
+        <input type="password" id="w-db-pass" placeholder="密码" class="col-span-2">
+      </div>
+      <div id="w-db-result" class="mt-2 text-xs"></div>
+      <div class="flex justify-between mt-4">
+        <button class="btn" id="w-btn-testdb">测试连接</button>
+        <button class="btn btn-primary" id="w-btn-next" disabled>下一步</button>
+      </div>
+    </div>
+
+    <div id="w-step-2" class="card p-5 hidden">
+      <h3 class="font-medium text-zinc-100 mb-1">上号代理</h3>
+      <p class="text-xs text-zinc-500 mb-4">OAuth 授权需要能通过 Cloudflare 的出口。支持 <code class="text-zinc-400">ip:port</code>、<code class="text-zinc-400">ip:port:user:pass</code>、<code class="text-zinc-400">user:pass@ip:port</code>、<code class="text-zinc-400">socks5://…</code> 等写法。</p>
+      <input type="text" id="w-proxy-input" placeholder="留空或勾选下方直连">
+      <label class="flex items-center gap-2 mt-2 text-xs text-zinc-500 cursor-pointer">
+        <input type="checkbox" id="w-proxy-direct" class="accent-emerald-500"> 不使用代理（直连）
+      </label>
+      <div class="flex gap-2 mt-3">
+        <button class="btn" id="w-btn-proxy-latency">测试延迟</button>
+        <button class="btn" id="w-btn-proxy-purity">测试 IP 纯度</button>
+      </div>
+      <div id="w-proxy-result" class="mt-3"></div>
+      <details class="mt-3">
+        <summary class="text-xs text-zinc-500 cursor-pointer hover:text-zinc-300">检测说明：上号成功的判定准则</summary>
+        <div class="mt-2 text-xs text-zinc-500 leading-relaxed space-y-1.5 border border-[#1f1f22] rounded-xl p-3.5 bg-[#0c0c0e]">
+          <p><span class="text-zinc-300">1. IP 纯度只是参考项。</span>住宅 IP 最稳；机房 IP 会被 Cloudflare 按信誉在登录 POST 时拦截。本工具使用完整版 Chromium 浏览器指纹（而非 headless shell），能缓解一部分机房 IP 的拦截，但不保证所有机房 IP 都能过。</p>
+          <p><span class="text-zinc-300">2. IP 一致性。</span>授权时用的出口 IP 应尽量与账号日常调用的出口一致，降低风控关联；多账号不要共用同一个住宅 IP 上号。</p>
+          <p><span class="text-zinc-300">3. 2FA 只支持 TOTP 种子</span>（base32 字符串）。短信、邮箱验证码、推送确认类二次验证无法自动化。</p>
+          <p><span class="text-zinc-300">4. 以实际上号结果为准。</span>延迟和纯度检测都只是前置参考，最终准则是导入后那一次真实 OAuth 授权是否成功——任务页的日志会写明每一步卡在哪。</p>
+        </div>
+      </details>
+      <div class="flex justify-between mt-4">
+        <button class="btn" id="w-btn-back">上一步</button>
+        <button class="btn btn-primary" id="w-btn-finish">完成设置</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" class="fixed top-5 right-5 space-y-2 z-50 w-80"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => document.querySelectorAll(s);
+
+function toast(msg, ok = true) {
+  const el = document.createElement("div");
+  el.className = "toast card px-4 py-3 text-sm " + (ok ? "text-emerald-300 border-emerald-900" : "text-red-300");
+  el.style.borderColor = ok ? "#064e3b" : "#7f1d1d";
+  el.textContent = msg;
+  $("#toasts").appendChild(el);
+  setTimeout(() => el.remove(), 4000);
+}
+
+async function api(path, opts = {}) {
+  if (opts.body && typeof opts.body !== "string") {
+    opts.body = JSON.stringify(opts.body);
+    opts.headers = { "Content-Type": "application/json" };
+  }
+  const r = await fetch(path, opts);
+  return r.json();
+}
+
+// ---------- tabs ----------
+$$(".tab-btn").forEach(b => b.onclick = () => {
+  $$(".tab-btn").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  ["accounts", "import", "vault", "tasks", "settings"].forEach(t => $("#tab-" + t).classList.toggle("hidden", t !== b.dataset.tab));
+});
+
+// ---------- status ----------
+async function refreshStatus() {
+  try {
+    const s = await api("/api/status");
+    setDot("#dot-db", s.db);
+    setDot("#dot-proxy", !!s.proxy);
+    $("#proxy-text").textContent = s.proxy ? "代理 " + s.proxy : "代理断开";
+    setDot("#dot-chromium", s.chromium);
+    setDot("#dot-monitor", s.monitor);
+  } catch (e) { setDot("#dot-db", false); }
+}
+function setDot(sel, ok) {
+  const el = $(sel);
+  el.className = "dot " + (ok ? "dot-ok" : "dot-bad");
+}
+$("#monitor-pill").onclick = async () => {
+  const r = await api("/api/monitor/toggle", { method: "POST" });
+  toast(r.enabled ? "监控已开启" : "监控已暂停");
+  refreshStatus();
+};
+
+// ---------- groups ----------
+let groupsCache = [];
+async function refreshGroups() {
+  const { groups } = await api("/api/groups");
+  groupsCache = (groups || []).filter(g => g.platform === "openai");
+  renderGroupPickers();
+}
+function renderGroupPickers() {
+  $$(".group-picker").forEach(el => {
+    const checked = new Set([...el.querySelectorAll("input:checked")].map(i => i.value));
+    el.innerHTML = groupsCache.map(g => `
+      <label class="badge badge-src cursor-pointer select-none hover:border-emerald-700 has-[:checked]:bg-emerald-950 has-[:checked]:border-emerald-700 has-[:checked]:text-emerald-300" style="padding:6px 12px">
+        <input type="checkbox" class="hidden grp-check" value="${g.id}" ${checked.has(String(g.id)) ? "checked" : ""}>
+        ${g.name}<span class="text-zinc-600 ml-1">${g.account_count}</span>
+      </label>`).join("");
+  });
+}
+function pickedGroups(forKey) {
+  const el = document.querySelector(`.group-picker[data-for="${forKey}"]`);
+  return el ? [...el.querySelectorAll("input:checked")].map(i => parseInt(i.value)) : [];
+}
+
+// ---------- accounts ----------
+let accountsCache = [];
+function relTime(iso) {
+  if (!iso) return "—";
+  const t = new Date(iso).getTime();
+  if (!t) return "—";
+  const diff = t - Date.now();
+  const abs = Math.abs(diff);
+  const d = Math.floor(abs / 86400000), h = Math.floor(abs % 86400000 / 3600000);
+  const s = d > 0 ? `${d} 天` : `${h} 小时`;
+  return diff > 0 ? s + " 后" : s + " 前";
+}
+function planBadge(plan) {
+  const p = (plan || "").toLowerCase() || "free";
+  const cls = p.includes("pro") ? "badge-pro" : p.includes("plus") ? "badge-plus" : "badge-free";
+  return `<span class="badge ${cls}">${plan || "free"}</span>`;
+}
+function statusCell(a) {
+  if (a.status === "error") return `<span class="inline-flex items-center gap-2 text-red-400"><span class="dot dot-bad"></span>error</span>`;
+  if (a.temp_reason) return `<span class="inline-flex items-center gap-2 text-amber-300" title="${a.temp_reason}"><span class="dot dot-warn"></span>临时挂起</span>`;
+  if (a.status === "active") return `<span class="inline-flex items-center gap-2 text-emerald-300"><span class="dot dot-ok"></span>active</span>`;
+  return `<span class="text-zinc-500">${a.status}</span>`;
+}
+async function refreshAccounts() {
+  const { accounts } = await api("/api/accounts");
+  accountsCache = accounts || [];
+  renderAccounts();
+}
+function accountRow(a) {
+  return `<tr>
+    <td><input type="checkbox" class="acc-check accent-emerald-500" data-email="${a.email || ""}" ${a.has_vault ? "" : "disabled"}></td>
+    <td><div class="text-zinc-100">${a.name}</div><div class="text-xs text-zinc-500">${a.email || ""}</div></td>
+    <td>${planBadge(a.plan)}</td>
+    <td>${statusCell(a)}</td>
+    <td class="text-zinc-400">${relTime(a.expires_at)}</td>
+    <td class="text-zinc-400">${a.schedulable ? "是" : "否"}</td>
+    <td>${a.has_vault ? '<span class="badge badge-vault">已托管</span>' : '<span class="text-zinc-600">—</span>'}</td>
+    <td class="text-right">
+      <button class="btn" onclick="reauth(${a.id}, this)" ${a.has_vault ? "" : "disabled title='凭证库无此账号'"}>重新授权</button>
+    </td>
+  </tr>`;
+}
+function renderAccounts() {
+  const q = $("#account-search").value.trim().toLowerCase();
+  const rows = accountsCache.filter(a => !q || (a.email || "").toLowerCase().includes(q) || (a.name || "").toLowerCase().includes(q));
+  $("#account-count").textContent = `共 ${accountsCache.length} 个 OAuth 账号`;
+
+  const byGroup = new Map();
+  rows.forEach(a => {
+    const gs = (a.groups && a.groups.length) ? a.groups : [{ id: 0, name: "未分组" }];
+    gs.forEach(g => {
+      if (!byGroup.has(g.id)) byGroup.set(g.id, { name: g.name, accounts: [] });
+      byGroup.get(g.id).accounts.push(a);
+    });
+  });
+  const sections = [...byGroup.entries()].sort((x, y) => (x[0] === 0 ? 1 : y[0] === 0 ? -1 : x[0] - y[0]));
+
+  $("#accounts-groups").innerHTML = sections.map(([gid, g]) => `
+    <div class="card">
+      <div class="flex items-center gap-2.5 px-5 pt-4 pb-1">
+        <span class="text-sm font-medium text-zinc-100">${g.name}</span>
+        <span class="badge badge-src">${g.accounts.length}</span>
+      </div>
+      <div class="overflow-x-auto px-1 pb-2">
+        <table>
+          <thead><tr>
+            <th class="w-8"></th><th>账号</th><th>计划</th><th>状态</th><th>凭证过期</th><th>调度</th><th>托管</th><th class="text-right">操作</th>
+          </tr></thead>
+          <tbody>${g.accounts.map(accountRow).join("")}</tbody>
+        </table>
+      </div>
+    </div>`).join("") || `<div class="card p-8 text-center text-zinc-600">暂无账号</div>`;
+}
+window.reauth = async (id, btn) => {
+  btn.disabled = true;
+  const r = await api(`/api/accounts/${id}/reauth`, { method: "POST" });
+  toast(r.ok ? "已加入授权队列" : r.msg, r.ok);
+  setTimeout(() => btn.disabled = false, 1500);
+};
+$("#btn-refresh-accounts").onclick = refreshAccounts;
+$("#account-search").oninput = renderAccounts;
+$("#btn-batch-reauth").onclick = async () => {
+  const emails = [...$$(".acc-check:checked")].map(c => c.dataset.email);
+  if (!emails.length) return toast("先勾选已托管的账号", false);
+  let n = 0;
+  for (const a of accountsCache.filter(x => emails.includes(x.email))) {
+    const r = await api(`/api/accounts/${a.id}/reauth`, { method: "POST" });
+    if (r.ok) n++;
+  }
+  toast(`已加入 ${n} 个授权任务`);
+};
+
+// ---------- smart parse ----------
+const SMART_DELIMS = ["----", "––––", "——", "---", "--", "｜", "|", "\t", "；", ";", "，", ","];
+const isEmailField = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
+const isTotpField = (s) => /^[A-Za-z2-7]{16,64}={0,2}$/.test(s.replace(/\s+/g, ""));
+
+function parseSmartLine(line) {
+  const raw = line.trim();
+  if (!raw) return null;
+  let parts = null;
+  for (const d of SMART_DELIMS) {
+    if (raw.includes(d)) {
+      parts = raw.split(d).map(s => s.trim()).filter(Boolean);
+      if (parts.length >= 2) break;
+      parts = null;
+    }
+  }
+  if (!parts) parts = raw.split(/\s+/).filter(Boolean);
+  if (parts.length < 3) return { ok: false, reason: "字段不足 3 个", raw };
+
+  let email = "", password = "", totp = "";
+  const rest = [...parts];
+
+  const ei = rest.findIndex(isEmailField);
+  if (ei >= 0) email = rest.splice(ei, 1)[0];
+
+  for (let i = rest.length - 1; i >= 0; i--) {
+    if (isTotpField(rest[i])) {
+      totp = rest.splice(i, 1)[0].replace(/\s+/g, "").toUpperCase();
+      break;
+    }
+  }
+  if (rest.length) password = rest.shift();
+
+  // 顺序兜底：恰好 3 段且模式识别不全时，整体按 邮箱/密码/2FA 顺序
+  if ((!email || !password || !totp) && parts.length === 3) {
+    email = parts[0];
+    password = parts[1];
+    totp = parts[2].replace(/\s+/g, "").toUpperCase();
+  }
+
+  if (!email || !password || !totp) {
+    const missing = [!email && "邮箱", !password && "密码", !totp && "2FA"].filter(Boolean).join("/");
+    return { ok: false, reason: `识别不出${missing}`, raw };
+  }
+  const warn = !isEmailField(email) ? "邮箱格式可疑（缺 @）" : (!isTotpField(totp) ? "2FA 格式可疑" : "");
+  return { ok: true, email, password, "2fa": totp, warn, raw };
+}
+
+function parseSmartInput() {
+  const lines = $("#smart-input").value.split("\n");
+  return lines.map(parseSmartLine).filter(Boolean);
+}
+
+function maskMid(s) {
+  if (!s) return "—";
+  if (s.length <= 6) return s[0] + "•••";
+  return s.slice(0, 4) + "•••" + s.slice(-2);
+}
+
+function renderSmartPreview() {
+  const parsed = parseSmartInput();
+  const box = $("#smart-preview");
+  const btn = $("#btn-smart-import");
+  if (!parsed.length) {
+    box.innerHTML = "";
+    btn.disabled = true;
+    $("#smart-hint").textContent = "凭证仅保存在本机 vault.json（权限 600）";
+    return;
+  }
+  const okCount = parsed.filter(p => p.ok && !p.warn).length;
+  const usable = parsed.filter(p => p.ok).length;
+  btn.disabled = !usable;
+  btn.textContent = usable ? `导入并授权（${usable}）` : "导入并授权";
+  $("#smart-hint").textContent = `识别 ${parsed.length} 行，可导入 ${usable} 个`;
+  box.innerHTML = `<div class="border border-[#1f1f22] rounded-xl overflow-hidden"><table>
+    <thead><tr><th class="w-6">#</th><th>邮箱</th><th>密码</th><th>2FA</th><th>状态</th></tr></thead>
+    <tbody>${parsed.map((p, i) => p.ok ? `
+      <tr>
+        <td class="text-zinc-600">${i + 1}</td>
+        <td class="text-zinc-200">${p.email}</td>
+        <td class="text-zinc-500">${maskMid(p.password)}</td>
+        <td class="text-zinc-500">${maskMid(p["2fa"])}</td>
+        <td>${p.warn ? `<span class="text-amber-300 text-xs">⚠ ${p.warn}</span>` : '<span class="text-emerald-400 text-xs">✓ 可导入</span>'}</td>
+      </tr>` : `
+      <tr>
+        <td class="text-zinc-600">${i + 1}</td>
+        <td colspan="3" class="text-zinc-600 text-xs" title="${p.raw.replace(/"/g, "&quot;")}">${p.raw.length > 60 ? p.raw.slice(0, 60) + "…" : p.raw}</td>
+        <td><span class="text-red-400 text-xs">✗ ${p.reason}</span></td>
+      </tr>`).join("")}
+    </tbody></table></div>`;
+}
+
+$("#smart-input").oninput = renderSmartPreview;
+
+$("#btn-smart-import").onclick = async () => {
+  const items = parseSmartInput().filter(p => p.ok).map(p => ({ email: p.email, password: p.password, "2fa": p["2fa"] }));
+  if (!items.length) return;
+  const btn = $("#btn-smart-import");
+  btn.disabled = true;
+  btn.textContent = "提交中…";
+  try {
+    const r = await api("/api/import/oauth", { method: "POST", body: { accounts: items, group_ids: pickedGroups("oauth") } });
+    renderResults("#oauth-results", r.results || []);
+    const okEmails = (r.results || []).filter(x => x.ok).map(x => x.email);
+    if (okEmails.length) {
+      $("#smart-input").value = "";
+      renderSmartPreview();
+      startProgress(okEmails);
+      refreshAccounts(); refreshVault(); refreshGroups();
+    } else {
+      toast(r.msg || "导入失败", false);
+    }
+  } catch (e) {
+    toast("请求失败：" + e.message, false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "导入并授权";
+  }
+};
+
+// ---------- import: oauth ----------
+const staging = [];
+$("#btn-oauth-add").onclick = () => {
+  const email = $("#oauth-email").value.trim(), password = $("#oauth-password").value, totp = $("#oauth-totp").value.trim();
+  if (!email || !password || !totp) return toast("三项都要填", false);
+  staging.push({ email, password, "2fa": totp });
+  $("#oauth-email").value = $("#oauth-password").value = $("#oauth-totp").value = "";
+  renderStaging();
+};
+function renderStaging() {
+  $("#oauth-staging").innerHTML = staging.map((s, i) => `
+    <div class="flex items-center justify-between bg-[#0c0c0e] border border-[#1f1f22] rounded-lg px-3 py-2 text-sm">
+      <span class="text-zinc-300">${s.email}</span>
+      <button class="text-zinc-600 hover:text-red-400 text-xs" onclick="staging.splice(${i},1);renderStaging()">移除</button>
+    </div>`).join("");
+}
+let progressEmails = [];
+let progressTimer = null;
+
+$("#btn-oauth-import").onclick = async () => {
+  let items = [...staging];
+  const raw = $("#oauth-json").value.trim();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      items = items.concat(Array.isArray(parsed) ? parsed : [parsed]);
+    } catch (e) { return toast("JSON 解析失败：" + e.message, false); }
+  }
+  if (!items.length) return toast("没有可导入的账号", false);
+
+  const btn = $("#btn-oauth-import");
+  btn.disabled = true;
+  btn.textContent = "提交中…";
+  try {
+    const r = await api("/api/import/oauth", { method: "POST", body: { accounts: items, group_ids: pickedGroups("oauth") } });
+    renderResults("#oauth-results", r.results || []);
+    const okEmails = (r.results || []).filter(x => x.ok).map(x => x.email);
+    if (okEmails.length) {
+      staging.length = 0; renderStaging(); $("#oauth-json").value = "";
+      startProgress(okEmails);
+      refreshAccounts(); refreshVault(); refreshGroups();
+    } else {
+      toast(r.msg || "导入失败", false);
+    }
+  } catch (e) {
+    toast("请求失败：" + e.message, false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "导入并授权";
+  }
+};
+
+function startProgress(emails) {
+  progressEmails = emails.map(e => e.toLowerCase());
+  $("#oauth-progress").classList.remove("hidden");
+  if (progressTimer) clearInterval(progressTimer);
+  renderProgress([]);
+  progressTimer = setInterval(updateProgress, 2000);
+  updateProgress();
+}
+
+async function updateProgress() {
+  const { tasks } = await api("/api/tasks");
+  const mine = (tasks || []).filter(t => progressEmails.includes((t.email || "").toLowerCase()));
+  renderProgress(mine);
+  const done = progressEmails.filter(e =>
+    mine.some(t => (t.email || "").toLowerCase() === e && t.status !== "running")
+  ).length;
+  $("#oauth-progress-count").textContent = `${done} / ${progressEmails.length}`;
+  $("#oauth-progress-bar").style.width = (progressEmails.length ? done / progressEmails.length * 100 : 0) + "%";
+  if (done >= progressEmails.length) {
+    clearInterval(progressTimer);
+    progressTimer = null;
+    const failed = mine.filter(t => t.status === "failed").length;
+    $("#oauth-progress-label").textContent = failed ? `完成，${failed} 个失败` : "全部授权成功";
+    refreshAccounts();
+  }
+}
+
+function renderProgress(mine) {
+  const byEmail = {};
+  mine.forEach(t => byEmail[(t.email || "").toLowerCase()] = t);
+  $("#oauth-progress-rows").innerHTML = progressEmails.map(e => {
+    const t = byEmail[e];
+    let icon = '<span class="text-zinc-600">○</span>', step = "排队中";
+    if (t) {
+      if (t.status === "running") {
+        icon = '<span class="spinner"></span>';
+        step = t.logs.length ? t.logs[t.logs.length - 1].replace(/^\d{2}:\d{2}:\d{2} /, "") : "进行中";
+      } else if (t.status === "success") {
+        icon = '<span class="text-emerald-400">✓</span>'; step = t.result || "成功";
+      } else {
+        icon = '<span class="text-red-400">✗</span>'; step = t.result || "失败";
+      }
+    }
+    return `<div class="flex items-center gap-2.5 text-sm bg-[#0c0c0e] border border-[#1f1f22] rounded-lg px-3 py-2">
+      ${icon}<span class="text-zinc-300">${e}</span>
+      <span class="text-xs text-zinc-500 ml-auto">${step}</span>
+    </div>`;
+  }).join("");
+}
+function renderResults(sel, results) {
+  $(sel).innerHTML = results.map(r =>
+    `<div class="text-xs ${r.ok ? "text-emerald-300" : "text-red-300"}">${r.ok ? "✓" : "✗"} ${r.email} — ${r.msg}</div>`
+  ).join("");
+}
+
+// ---------- import: json files ----------
+function bindImport(kind) {
+  $(`#btn-${kind}-import`).onclick = async () => {
+    const raw = $(`#${kind}-json`).value.trim();
+    if (!raw) return toast("先粘贴或选择文件", false);
+    let payload;
+    try { payload = JSON.parse(raw); } catch (e) { return toast("JSON 解析失败：" + e.message, false); }
+    const r = await api(`/api/import/${kind}`, { method: "POST", body: { data: payload, group_ids: pickedGroups(kind) } });
+    renderResults(`#${kind}-results`, r.results || [{ ok: false, email: "", msg: r.msg || "失败" }]);
+    refreshAccounts(); refreshGroups();
+  };
+}
+bindImport("sub2api"); bindImport("cpa");
+$$(".drop-zone").forEach(z => {
+  const input = z.querySelector("input[type=file]");
+  z.onclick = () => input.click();
+  z.ondragover = (e) => { e.preventDefault(); z.classList.add("drag"); };
+  z.ondragleave = () => z.classList.remove("drag");
+  z.ondrop = (e) => { e.preventDefault(); z.classList.remove("drag"); if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0], z.dataset.target); };
+  input.onchange = () => input.files[0] && readFile(input.files[0], z.dataset.target);
+});
+function readFile(file, target) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    $(target === "sub2api-file" ? "#sub2api-json" : "#cpa-json").value = reader.result;
+    toast("已读取 " + file.name);
+  };
+  reader.readAsText(file);
+}
+
+// ---------- vault ----------
+async function refreshVault() {
+  const { items } = await api("/api/vault");
+  $("#vault-body").innerHTML = (items || []).map(v => `
+    <tr>
+      <td class="text-zinc-100">${v.email}</td>
+      <td class="text-zinc-500">••••••••</td>
+      <td class="text-zinc-500">••••••</td>
+      <td class="text-zinc-500 text-xs">${(v.added_at || "").slice(0, 16).replace("T", " ")}</td>
+      <td class="text-right"><button class="btn btn-danger" onclick="delVault('${v.email}')">删除</button></td>
+    </tr>`).join("") || `<tr><td colspan="5" class="text-center text-zinc-600 py-8">凭证库为空</td></tr>`;
+}
+window.delVault = async (email) => {
+  if (!confirm(`删除 ${email} 的凭证？删除后该账号无法自动重授权。`)) return;
+  await api("/api/vault/" + encodeURIComponent(email), { method: "DELETE" });
+  refreshVault(); refreshAccounts();
+};
+$("#btn-refresh-vault").onclick = refreshVault;
+
+// ---------- tasks ----------
+async function refreshTasks() {
+  const { tasks } = await api("/api/tasks");
+  $("#tasks-list").innerHTML = (tasks || []).map(t => {
+    const icon = t.status === "running" ? '<span class="spinner"></span>'
+      : t.status === "success" ? '<span class="text-emerald-400">✓</span>'
+      : '<span class="text-red-400">✗</span>';
+    const dur = t.finished_at ? ` · ${((new Date(t.finished_at) - new Date(t.started_at)) / 1000).toFixed(0)}s` : "";
+    return `<div class="bg-[#0c0c0e] border border-[#1f1f22] rounded-xl px-4 py-3">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-3 text-sm">
+          ${icon}<span class="text-zinc-100">${t.email}</span>
+          <span class="badge badge-src">${t.source}</span>
+          <span class="text-zinc-600 text-xs">${t.started_at.slice(11, 19)}${dur}</span>
+        </div>
+        <span class="text-xs ${t.status === "failed" ? "text-red-400" : "text-zinc-500"}">${t.result || t.status}</span>
+      </div>
+      ${t.logs.length ? `<details class="logs mt-2"><summary>日志（${t.logs.length}）</summary><pre>${t.logs.join("\n")}</pre></details>` : ""}
+    </div>`;
+  }).join("") || `<div class="text-center text-zinc-600 py-8 text-sm">暂无任务</div>`;
+}
+
+// ---------- setup & settings ----------
+function composeDsn(p) {
+  return `host=${p.host} port=${p.port || 5432} dbname=${p.name || "sub2api"} user=${p.user || "sub2api"} password=${p.pass}`;
+}
+function readDbFields(pfx) {
+  return {
+    host: $(`#${pfx}-db-host`).value.trim(),
+    port: $(`#${pfx}-db-port`).value.trim() || "5432",
+    name: $(`#${pfx}-db-name`).value.trim() || "sub2api",
+    user: $(`#${pfx}-db-user`).value.trim() || "sub2api",
+    pass: $(`#${pfx}-db-pass`).value,
+  };
+}
+function fillDbFields(pfx, d) {
+  $(`#${pfx}-db-host`).value = d.host || "";
+  $(`#${pfx}-db-port`).value = d.port || "5432";
+  $(`#${pfx}-db-name`).value = d.dbname || "sub2api";
+  $(`#${pfx}-db-user`).value = d.user || "sub2api";
+  $(`#${pfx}-db-pass`).value = d.password || "";
+}
+function showDbResult(pfx, r) {
+  const el = $(`#${pfx}-db-result`);
+  if (!r) { el.innerHTML = ""; return; }
+  el.innerHTML = r.ok
+    ? `<span class="text-emerald-300">✓ 连接成功，sub2api 里有 ${r.account_count} 个账号</span>`
+    : `<span class="text-red-300">✗ ${r.msg}</span>`;
+  return r.ok;
+}
+async function discoverDocker(pfx) {
+  showDbResult(pfx, null);
+  const r = await api("/api/setup/discover-docker", { method: "POST" });
+  if (r.ok) {
+    fillDbFields(pfx, r);
+    showDbResult(pfx, { ok: true, account_count: r.account_count });
+    toast(`已发现容器 ${r.container}`);
+    return true;
+  }
+  showDbResult(pfx, r);
+  return false;
+}
+async function testDb(pfx) {
+  const f = readDbFields(pfx);
+  if (!f.host) return showDbResult(pfx, { msg: "先填主机" }), false;
+  const dsn = f.pass ? composeDsn(f) : ($("#s-dsn-current")?.textContent || "");
+  const r = await api("/api/setup/test-db", { method: "POST", body: { dsn } });
+  return showDbResult(pfx, r);
+}
+
+function proxyPayload(pfx) {
+  const direct = $(`#${pfx}-proxy-direct`)?.checked;
+  if (direct) return "";
+  return $(`#${pfx}-proxy-input`).value.trim();
+}
+function proxyTestBody(pfx) {
+  const direct = $(`#${pfx}-proxy-direct`)?.checked;
+  if (direct) return { proxy: "" };
+  const val = $(`#${pfx}-proxy-input`).value.trim();
+  // 设置页留空 = 测当前已保存的代理
+  return val ? { proxy: val } : { proxy: "", use_current: true };
+}
+function renderProxyResult(pfx, html) {
+  $(`#${pfx}-proxy-result`).innerHTML = html;
+}
+async function testProxyLatency(pfx) {
+  renderProxyResult(pfx, '<span class="text-zinc-500 text-xs">测试中…</span>');
+  const r = await api("/api/setup/test-proxy", { method: "POST", body: proxyTestBody(pfx) });
+  if (!r.ok) return renderProxyResult(pfx, `<span class="text-red-300 text-xs">✗ ${r.msg}</span>`), false;
+  if (r.direct) return renderProxyResult(pfx, `<span class="text-zinc-400 text-xs">将使用直连</span>`), true;
+  renderProxyResult(pfx, `<span class="text-emerald-300 text-xs">✓ 延迟 ${r.latency_ms}ms · 出口 IP ${r.exit_ip}</span>`);
+  return true;
+}
+async function testProxyPurity(pfx) {
+  renderProxyResult(pfx, '<span class="text-zinc-500 text-xs">查询中…</span>');
+  const r = await api("/api/setup/test-purity", { method: "POST", body: proxyTestBody(pfx) });
+  if (!r.ok) return renderProxyResult(pfx, `<span class="text-red-300 text-xs">✗ ${r.msg}</span>`), false;
+  const color = r.level === "good" ? "text-emerald-300 border-emerald-900" : r.level === "warn" ? "text-amber-300 border-amber-900" : "text-red-300 border-red-900";
+  renderProxyResult(pfx, `
+    <div class="border rounded-xl p-3 ${color}" style="background:#0c0c0e">
+      <div class="text-sm font-medium">${r.verdict}</div>
+      <div class="text-xs mt-1 opacity-80">${r.detail}</div>
+      <div class="text-xs mt-2 text-zinc-500">${r.ip} · ${r.country} ${r.region} ${r.city} · ${r.isp || r.org || r.asn}</div>
+      <div class="text-xs text-zinc-600 mt-1">hosting=${r.hosting} proxy=${r.proxy_flag}</div>
+    </div>`);
+  return r.level !== "bad";
+}
+
+// wizard
+let wizardDbOk = false;
+$("#w-btn-discover").onclick = async () => { wizardDbOk = await discoverDocker("w"); $("#w-btn-next").disabled = !wizardDbOk; };
+$("#w-btn-testdb").onclick = async () => { wizardDbOk = await testDb("w"); $("#w-btn-next").disabled = !wizardDbOk; };
+$("#w-btn-next").onclick = () => {
+  $("#w-step-1").classList.add("hidden");
+  $("#w-step-2").classList.remove("hidden");
+  $("#w-step1-dot").querySelector(".dot").className = "dot dot-ok";
+  $("#w-step2-dot").querySelector(".dot").className = "dot dot-warn";
+};
+$("#w-btn-back").onclick = () => {
+  $("#w-step-2").classList.add("hidden");
+  $("#w-step-1").classList.remove("hidden");
+  $("#w-step2-dot").querySelector(".dot").className = "dot dot-off";
+};
+$("#w-btn-proxy-latency").onclick = () => testProxyLatency("w");
+$("#w-btn-proxy-purity").onclick = () => testProxyPurity("w");
+$("#w-btn-finish").onclick = async () => {
+  const f = readDbFields("w");
+  const r = await api("/api/setup/save", {
+    method: "POST",
+    body: { dsn: composeDsn(f), proxy: proxyPayload("w"), meta: { container: "docker" } },
+  });
+  if (r.ok) {
+    toast("初始化完成");
+    $("#setup-wizard").classList.add("hidden");
+    bootMain();
+  } else {
+    toast(r.msg || "保存失败", false);
+  }
+};
+
+// settings tab
+async function loadSettings() {
+  const s = await api("/api/setup/state");
+  $("#s-dsn-current").textContent = s.dsn_masked || "未配置";
+  $("#s-proxy-current").textContent = s.proxy_set ? s.proxy_masked : "直连";
+  $("#s-monitor-interval").textContent = s.monitor_interval;
+  $("#s-monitor-switch").classList.toggle("on", !!s.monitor_enabled);
+}
+$("#s-btn-discover").onclick = () => discoverDocker("s");
+$("#s-btn-testdb").onclick = () => testDb("s");
+$("#s-btn-save-db").onclick = async () => {
+  const f = readDbFields("s");
+  if (!f.host) return showDbResult("s", { msg: "先填主机" });
+  const dsn = f.pass ? composeDsn(f) : ($("#s-dsn-current").textContent || "");
+  const r = await api("/api/setup/save", { method: "POST", body: { dsn } });
+  if (r.ok) { toast("连接已保存"); loadSettings(); refreshStatus(); } else toast(r.msg, false);
+};
+$("#s-btn-proxy-latency").onclick = () => testProxyLatency("s");
+$("#s-btn-proxy-purity").onclick = () => testProxyPurity("s");
+$("#s-btn-save-proxy").onclick = async () => {
+  const direct = $("#s-proxy-direct").checked;
+  const val = $("#s-proxy-input").value.trim();
+  if (!direct && !val) return toast("填代理地址，或勾选直连", false);
+  const r = await api("/api/setup/save", { method: "POST", body: { proxy: proxyPayload("s") } });
+  if (r.ok) { toast("代理已保存"); $("#s-proxy-input").value = ""; loadSettings(); refreshStatus(); } else toast(r.msg, false);
+};
+$("#s-monitor-switch").onclick = async () => {
+  const r = await api("/api/monitor/toggle", { method: "POST" });
+  $("#s-monitor-switch").classList.toggle("on", r.enabled);
+  toast(r.enabled ? "监控已开启" : "监控已暂停");
+  refreshStatus();
+};
+
+// ---------- boot ----------
+async function boot() {
+  try {
+    const s = await api("/api/setup/state");
+    if (!s.initialized) {
+      $("#setup-wizard").classList.remove("hidden");
+      return;
+    }
+  } catch (e) {
+    // older server without setup endpoints: just boot
+  }
+  bootMain();
+}
+function bootMain() {
+  loadSettings();
+  refreshStatus(); refreshGroups(); refreshAccounts(); refreshVault(); refreshTasks();
+  setInterval(refreshStatus, 15000);
+  setInterval(refreshAccounts, 10000);
+  setInterval(refreshTasks, 2000);
+  setInterval(refreshGroups, 30000);
+}
+boot();
+</script>
+</body>
+</html>

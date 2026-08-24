@@ -1,0 +1,30 @@
+# Optional: local proxy gateway for the OAuth browser flow.
+# AutoAuth talks to a plain http/socks5 proxy on 127.0.0.1:17890.
+# If your upstream is VLESS/Hysteria2/Trojan, terminate it locally with
+# mihomo (https://github.com/MetaCubeX/mihomo) using this template.
+#
+# If your proxy is already http/socks5 (ip:port:user:pass), you do NOT
+# need mihomo at all — just paste it in the setup wizard.
+
+mixed-port: 17890
+allow-lan: false
+mode: rule
+log-level: warning
+
+proxies:
+  - name: my-residential-proxy
+    type: hysteria2
+    server: proxy.example.com
+    port: 443
+    password: CHANGE_ME
+    sni: www.example.com
+    skip-cert-verify: false
+
+proxy-groups:
+  - name: AUTOAUTH
+    type: select
+    proxies:
+      - my-residential-proxy
+
+rules:
+  - MATCH,AUTOAUTH

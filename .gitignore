@@ -1,0 +1,19 @@
+# Runtime data (contains credentials — never commit)
+data/
+config.json
+vault.json
+tasks.json
+state.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Build
+input.css
+node_modules/
+
+# OS
+.DS_Store

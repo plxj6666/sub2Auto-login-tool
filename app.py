@@ -6,8 +6,7 @@ secrets in a local vault, and re-authorizes accounts automatically
 when a 401-style auth failure shows up.
 
 All /api/* routes require the X-AutoAuth-Token header. The token is
-generated on first start, stored in data/config.json (mode 600), and
-printed to the log once.
+generated on first start and stored in data/config.json (mode 600).
 """
 
 import asyncio
@@ -178,24 +177,6 @@ def mask_proxy(url):
     return f"{scheme}://{rest}"
 
 
-def unmask_dsn(dsn):
-    """Substitute the real password when the client echoes back the masked DSN."""
-    if "•••" not in dsn:
-        return dsn
-    old = current_dsn()
-    if "://" in old:
-        m = re.search(r"://[^:/@]+:([^@]+)@", old)
-        if m:
-            return re.sub(r"(://[^:/@]+:)[^@]+(@)", rf"\g<1>{m.group(1)}\g<2>", dsn)
-        return dsn
-    old_pass = parse_dsn_fields(old).get("password")
-    if not old_pass:
-        return dsn
-    if "password='••••••'" in dsn:
-        return dsn.replace("password='••••••'", f"password={quote_libpq(old_pass)}")
-    return dsn.replace("password=••••••", f"password={quote_libpq(old_pass)}")
-
-
 def normalize_proxy(raw):
     """Accept ip:port / ip:port:user:pass / user:pass@ip:port / proto://... """
     raw = (raw or "").strip()
@@ -258,9 +239,10 @@ def resolve_dsn_payload(payload):
             if same_target and old.get("password"):
                 fields["pass"] = old["password"]
         return compose_dsn(fields), {}
+    # Raw DSN is accepted as-is (the caller provides the full password).
+    # Masked placeholders are never substituted on this path.
     dsn = (payload.get("dsn") or "").strip()
-    return (unmask_dsn(dsn) if dsn else ""), {}
-
+    return dsn, {}
 
 # ---------------------------------------------------------------------------
 # DB
@@ -343,7 +325,7 @@ def upsert_account(email, creds, extra=None, name=None):
     clean_creds = {k: v for k, v in creds.items() if k in VALID_CRED_KEYS}
     if extra:
         extra = {k: v for k, v in extra.items() if k in VALID_EXTRA_KEYS}
-    name = (name or email)[:100]
+    name = str(name or email)[:100]
     if existing:
         merged = dict(existing["credentials"] or {})
         merged.update({k: v for k, v in clean_creds.items() if v not in (None, "")})
@@ -642,6 +624,9 @@ def parse_sub2api(payload, group_ids=None):
     gids = valid_group_ids(group_ids)
     out = []
     for a in accounts[:200]:
+        if not isinstance(a, dict):
+            out.append({"email": "(未知)", "ok": False, "msg": "条目格式错误"})
+            continue
         creds = dict(a.get("credentials") or {})
         email = creds.get("email") or (a.get("extra") or {}).get("email") or a.get("name") or ""
         email = email.strip()
@@ -670,6 +655,9 @@ def parse_cpa(payload, group_ids=None):
     gids = valid_group_ids(group_ids)
     out = []
     for d in items[:200]:
+        if not isinstance(d, dict):
+            out.append({"email": "(未知)", "ok": False, "msg": "条目格式错误"})
+            continue
         email = (d.get("email") or "").strip()
         if not email or "@" not in email:
             out.append({"email": email or "(未知)", "ok": False, "msg": "缺少邮箱"})
@@ -945,7 +933,7 @@ async def api_status():
             out["proxy"] = ""
     else:
         out["proxy"] = "直连"
-    cache = Path.home() / ".cache/ms-playwright"
+    cache = Path(os.getenv("PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / ".cache/ms-playwright")))
     out["chromium"] = bool(cache.exists()) and any(cache.glob("chromium-*/chrome-linux*/chrome"))
     return out
 
@@ -1008,6 +996,9 @@ def api_import_oauth(payload=Body(...)):
         return JSONResponse({"ok": False, "msg": "空列表"}, status_code=400)
     results = []
     for it in items[:50]:
+        if not isinstance(it, dict):
+            results.append({"email": "(未知)", "ok": False, "msg": "条目格式错误"})
+            continue
         email = (it.get("email") or "").strip().lower()
         password = it.get("password") or ""
         totp = it.get("2fa") or it.get("totp_secret") or it.get("totp") or ""

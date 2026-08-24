@@ -58,7 +58,7 @@ bash install.sh
 ./.venv/bin/python app.py
 ```
 
-Open `http://127.0.0.1:8788`. On first start an API token is generated and printed to the log (also stored as `api_token` in `data/config.json`). Enter it at the token gate, then finish the two-step wizard.
+Open `http://127.0.0.1:8788`. On first start an API token is generated and stored as `api_token` in `data/config.json`. Enter it at the token gate, then finish the two-step wizard.
 
 ```bash
 # find the token
@@ -96,7 +96,7 @@ user2@example.com|AnotherPassword|JBSWY3DPEHPK3PXQ
 
 ## Security notes
 
-- **Every `/api/*` route requires `X-AutoAuth-Token`.** The token is generated on first start, printed to the log once, and stored in `data/config.json` (mode 600). The frontend keeps it in localStorage after you enter it at the token gate
+- **Every `/api/*` route requires `X-AutoAuth-Token`.** The token is generated on first start and stored in `data/config.json` (mode 600). The frontend keeps it in localStorage after you enter it at the token gate
 - Listens on `127.0.0.1` by default. When exposing it publicly, use TLS + reverse-proxy auth (see `deploy/nginx.example.conf`) as a supplement to the in-app token, not a replacement
 - The `data/` directory is mode 700; runtime files (config.json / vault.json / tasks.json / state.json) are written with mode 600 and are git-ignored
 - The 401 monitor only re-authorizes accounts whose email exists in the vault

@@ -584,7 +584,7 @@ async function testProxyPurity(pfx) {
   if (!r.ok) return renderProxyResult(pfx, `<span class="text-red-300 text-xs">✗ ${esc(r.msg)}</span>`), false;
   const color = r.level === "good" ? "text-emerald-300 border-emerald-900" : r.level === "warn" ? "text-amber-300 border-amber-900" : "text-red-300 border-red-900";
   renderProxyResult(pfx, `
-    <div class="border rounded-xl p-3 ${color}" style="background:#0c0c0e">
+    <div class="border rounded-xl p-3 proxy-result-card ${color}">
       <div class="text-sm font-medium">${esc(r.verdict)}</div>
       <div class="text-xs mt-1 opacity-80">${esc(r.detail)}</div>
       <div class="text-xs mt-2 text-zinc-500">${esc(r.ip)} · ${esc(r.country)} ${esc(r.region)} ${esc(r.city)} · ${esc(r.isp || r.org || r.asn)}</div>

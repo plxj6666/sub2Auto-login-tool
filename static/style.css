@@ -55,3 +55,7 @@ details.logs pre { background: #0c0c0e; border: 1px solid #1f1f22; border-radius
 .drop-zone.drag { border-color: #059669; background: #05966911; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #27272a; border-radius: 8px; }
+.logo-dot { box-shadow: 0 0 12px #34d399; }
+.pill-click { cursor: pointer; }
+#oauth-progress-bar { width: 0; }
+.proxy-result-card { background: #0c0c0e; }

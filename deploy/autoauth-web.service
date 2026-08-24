@@ -15,14 +15,24 @@ Environment=AUTOAUTH_PORT=8788
 # Run as a dedicated user. It only needs: read access to the repo,
 # write access to AUTOAUTH_DATA, read access to SUB2API_LOG, and — for
 # "discover local Docker" — membership in the docker group.
+#
+# Before starting as this user:
+#   1. Install Playwright browsers INTO the repo (ProtectHome hides ~):
+#        sudo -u autoauth PLAYWRIGHT_BROWSERS_PATH=/opt/sub2api-autoauth/ms-playwright \
+#          /opt/sub2api-autoauth/.venv/bin/playwright install chromium
+#   2. Chromium's sandbox needs unprivileged user namespaces. On Ubuntu 24.04:
+#        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+#      (or run the service as root — oauth_flow.py then adds --no-sandbox
+#      automatically, which is the weaker but zero-setup option)
 User=autoauth
 Group=autoauth
 # SupplementaryGroups=docker
 
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/sub2api-autoauth/ms-playwright
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/opt/sub2api-autoauth/data
+ReadWritePaths=/opt/sub2api-autoauth/data /opt/sub2api-autoauth/ms-playwright
 ProtectHome=true
 LimitCORE=0
 

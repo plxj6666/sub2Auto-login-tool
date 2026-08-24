@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -63,6 +64,7 @@ VALID_CRED_KEYS = {
     "client_id", "chatgpt_account_id", "chatgpt_user_id", "organization_id",
     "plan_type", "subscription_expires_at", "token_type", "auth_mode",
 }
+VALID_EXTRA_KEYS = {"email", "sub", "autoauth_managed", "imported_via"}
 
 
 # ---------------------------------------------------------------------------
@@ -70,31 +72,43 @@ VALID_CRED_KEYS = {
 # ---------------------------------------------------------------------------
 
 def write_private(path: Path, text: str) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     try:
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(text)
         os.replace(tmp, path)
     finally:
-        if tmp.exists():
-            tmp.unlink()
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
 
+_config_corrupt = False
+_ephemeral_token = None
+
+
 def load_config():
+    global _config_corrupt
     if CONFIG_PATH.exists():
         try:
             return json.loads(CONFIG_PATH.read_text())
-        except Exception:
-            pass
+        except Exception as e:
+            if not _config_corrupt:
+                log.error("config.json 解析失败（%s），为避免误覆盖，本次运行不再写入该文件", e)
+            _config_corrupt = True
+            return {}
     return {}
 
 
 def save_config(cfg):
+    if _config_corrupt:
+        log.error("config.json 损坏，跳过写入（请手工修复后重启）")
+        return
     write_private(CONFIG_PATH, json.dumps(cfg, indent=2, ensure_ascii=False))
 
 
@@ -117,15 +131,18 @@ def is_initialized():
 
 
 def api_token():
+    global _ephemeral_token
     cfg = load_config()
     tok = cfg.get("api_token")
     if not tok:
         tok = secrets.token_urlsafe(24)
+        if _config_corrupt:
+            _ephemeral_token = _ephemeral_token or tok
+            log.error("config.json 损坏，本次使用临时 token（重启即变）。请修复 %s", CONFIG_PATH)
+            return _ephemeral_token
         cfg["api_token"] = tok
         save_config(cfg)
-        log.warning("=" * 60)
-        log.warning("AutoAuth API token (also in data/config.json): %s", tok)
-        log.warning("=" * 60)
+        log.warning("AutoAuth API token 已生成并写入 %s（api_token 字段）", CONFIG_PATH)
     return tok
 
 
@@ -134,7 +151,19 @@ def mask_dsn(dsn):
         return ""
     if "://" in dsn:
         return re.sub(r"(://[^:/@]+:)[^@]+(@)", r"\1••••••\2", dsn)
+    dsn = re.sub(r"password='(?:[^'\\]|\\.)*'", "password='••••••'", dsn)
     return re.sub(r"password=\S+", "password=••••••", dsn)
+
+
+def parse_dsn_fields(dsn):
+    """Parse libpq keyword DSN, single-quoted or bare values."""
+    out = {}
+    for m in re.finditer(r"(\w+)='((?:[^'\\]|\\.)*)'|(\w+)=(\S+)", dsn or ""):
+        if m.group(1):
+            out[m.group(1)] = m.group(2).replace("\\'", "'").replace("\\\\", "\\")
+        else:
+            out[m.group(3)] = m.group(4)
+    return out
 
 
 def mask_proxy(url):
@@ -159,10 +188,12 @@ def unmask_dsn(dsn):
         if m:
             return re.sub(r"(://[^:/@]+:)[^@]+(@)", rf"\g<1>{m.group(1)}\g<2>", dsn)
         return dsn
-    m = re.search(r"password=(\S+)", old)
-    if m:
-        return dsn.replace("password=••••••", f"password={m.group(1)}")
-    return dsn
+    old_pass = parse_dsn_fields(old).get("password")
+    if not old_pass:
+        return dsn
+    if "password='••••••'" in dsn:
+        return dsn.replace("password='••••••'", f"password={quote_libpq(old_pass)}")
+    return dsn.replace("password=••••••", f"password={quote_libpq(old_pass)}")
 
 
 def normalize_proxy(raw):
@@ -214,11 +245,18 @@ def resolve_dsn_payload(payload):
     if isinstance(payload.get("db"), dict):
         fields = dict(payload["db"])
         if not fields.get("pass"):
-            # empty password field = keep the saved one (quote-aware)
-            old = current_dsn()
-            m = re.search(r"password='((?:[^'\\]|\\.)*)'", old) or re.search(r"password=(\S+)", old)
-            if m:
-                fields["pass"] = m.group(1).replace("\\'", "'").replace("\\\\", "\\")
+            # empty password field = keep the saved one, but only when the
+            # connection target is unchanged (otherwise we'd send the saved
+            # password to an arbitrary host)
+            old = parse_dsn_fields(current_dsn())
+            same_target = (
+                str(fields.get("host") or "") == str(old.get("host") or "")
+                and str(fields.get("port") or 5432) == str(old.get("port") or 5432)
+                and str(fields.get("name") or "sub2api") == str(old.get("dbname") or "")
+                and str(fields.get("user") or "sub2api") == str(old.get("user") or "")
+            )
+            if same_target and old.get("password"):
+                fields["pass"] = old["password"]
         return compose_dsn(fields), {}
     dsn = (payload.get("dsn") or "").strip()
     return (unmask_dsn(dsn) if dsn else ""), {}
@@ -236,7 +274,9 @@ def q_all(sql, args=()):
     with contextlib.closing(db()) as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(sql, args)
-            return [dict(r) for r in cur.fetchall()]
+            rows = [dict(r) for r in cur.fetchall()]
+        conn.commit()  # INSERT ... RETURNING goes through here; SELECTs commit harmlessly
+        return rows
 
 
 def q_one(sql, args=()):
@@ -279,10 +319,11 @@ def valid_group_ids(group_ids):
     return [r["id"] for r in rows]
 
 
-def set_account_groups(account_id, group_ids):
+def set_account_groups(account_id, group_ids, validated=False):
     if not account_id:
         return
-    for gid in valid_group_ids(group_ids):
+    gids = group_ids if validated else valid_group_ids(group_ids)
+    for gid in gids:
         try:
             q_exec(
                 "INSERT INTO account_groups (account_id, group_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
@@ -300,6 +341,9 @@ def upsert_account(email, creds, extra=None, name=None):
         (email,),
     )
     clean_creds = {k: v for k, v in creds.items() if k in VALID_CRED_KEYS}
+    if extra:
+        extra = {k: v for k, v in extra.items() if k in VALID_EXTRA_KEYS}
+    name = (name or email)[:100]
     if existing:
         merged = dict(existing["credentials"] or {})
         merged.update({k: v for k, v in clean_creds.items() if v not in (None, "")})
@@ -317,7 +361,7 @@ def upsert_account(email, creds, extra=None, name=None):
         "INSERT INTO accounts (name, platform, type, credentials, extra, concurrency, "
         "priority, status, schedulable) VALUES (%s,'openai','oauth',%s,%s,5,50,'active',true) "
         "RETURNING id",
-        (name or email, json.dumps(clean_creds), json.dumps(extra or {})),
+        (name, json.dumps(clean_creds), json.dumps(extra or {})),
     )
     return (row["id"] if row else None), "created"
 
@@ -354,25 +398,30 @@ def vault_get(email):
     return vault_all().get((email or "").strip().lower())
 
 
+_vault_lock = threading.Lock()
+
+
 def vault_set(email, password, totp_secret):
-    data = vault_all()
-    data[email.strip().lower()] = {
-        "email": email.strip(),
-        "password": password,
-        "totp_secret": totp_secret.strip().replace(" ", ""),
-        "added_at": datetime.now(timezone.utc).isoformat(),
-    }
-    VAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    write_private(VAULT_PATH, json.dumps(data, indent=2, ensure_ascii=False))
+    with _vault_lock:
+        data = vault_all()
+        data[email.strip().lower()] = {
+            "email": email.strip(),
+            "password": password,
+            "totp_secret": totp_secret.strip().replace(" ", ""),
+            "added_at": datetime.now(timezone.utc).isoformat(),
+        }
+        VAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        write_private(VAULT_PATH, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def vault_delete(email):
-    data = vault_all()
-    if email.strip().lower() in data:
-        del data[email.strip().lower()]
-        write_private(VAULT_PATH, json.dumps(data, indent=2, ensure_ascii=False))
-        return True
-    return False
+    with _vault_lock:
+        data = vault_all()
+        if email.strip().lower() in data:
+            del data[email.strip().lower()]
+            write_private(VAULT_PATH, json.dumps(data, indent=2, ensure_ascii=False))
+            return True
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -410,6 +459,10 @@ def _save_tasks():
 
 
 def new_task(kind, email, source):
+    if len(task_order) > 200:
+        for old in task_order[:-200]:
+            tasks.pop(old, None)
+        del task_order[:-200]
     tid = uuid.uuid4().hex[:8]
     task_order.append(tid)
     tasks[tid] = {
@@ -586,6 +639,7 @@ def parse_sub2api(payload, group_ids=None):
         accounts = payload
     else:
         raise ValueError("无法识别的 sub2api json 结构")
+    gids = valid_group_ids(group_ids)
     out = []
     for a in accounts[:200]:
         creds = dict(a.get("credentials") or {})
@@ -606,13 +660,14 @@ def parse_sub2api(payload, group_ids=None):
         if a.get("plan_type") and "plan_type" not in creds:
             creds["plan_type"] = a["plan_type"]
         account_id, action = upsert_account(email, creds, extra=extra, name=a.get("name") or email)
-        set_account_groups(account_id, group_ids)
+        set_account_groups(account_id, gids, validated=True)
         out.append({"email": email, "ok": True, "msg": f"{action} (id {account_id})"})
     return out
 
 
 def parse_cpa(payload, group_ids=None):
     items = payload if isinstance(payload, list) else [payload]
+    gids = valid_group_ids(group_ids)
     out = []
     for d in items[:200]:
         email = (d.get("email") or "").strip()
@@ -634,7 +689,7 @@ def parse_cpa(payload, group_ids=None):
         if exp:
             creds["expires_at"] = exp
         account_id, action = upsert_account(email, creds, extra={"email": email, "imported_via": "cpa"})
-        set_account_groups(account_id, group_ids)
+        set_account_groups(account_id, gids, validated=True)
         out.append({"email": email, "ok": True, "msg": f"{action} (id {account_id})"})
     return out
 
@@ -648,7 +703,7 @@ async def guard(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/"):
         token = request.headers.get("X-AutoAuth-Token", "")
-        if not secrets.compare_digest(token, api_token()):
+        if not secrets.compare_digest(token.encode("utf-8", "ignore"), api_token().encode()):
             return JSONResponse({"ok": False, "msg": "未授权：缺少或错误的 API token"}, status_code=401)
         if not is_initialized() and not path.startswith("/api/setup"):
             return JSONResponse({"needs_setup": True, "msg": "服务未初始化"}, status_code=428)
@@ -748,6 +803,8 @@ def api_discover_docker():
 
 @app.post("/api/setup/test-db")
 def api_test_db(payload=Body(...)):
+    if not isinstance(payload, dict):
+        return JSONResponse({"ok": False, "msg": "请求格式错误"}, status_code=400)
     dsn, meta = resolve_dsn_payload(payload)
     if not dsn:
         return JSONResponse({"ok": False, "msg": meta.get("error") or "DSN 为空"}, status_code=400)
@@ -760,6 +817,8 @@ def api_test_db(payload=Body(...)):
 
 @app.post("/api/setup/test-proxy")
 async def api_test_proxy(payload=Body(...)):
+    if not isinstance(payload, dict):
+        return JSONResponse({"ok": False, "msg": "请求格式错误"}, status_code=400)
     if payload.get("use_current"):
         url = current_proxy()
     else:
@@ -783,8 +842,19 @@ async def api_test_proxy(payload=Body(...)):
         return JSONResponse({"ok": False, "msg": "代理连接失败"}, status_code=400)
 
 
+HOSTING_KEYWORDS = (
+    "amazon", "aws", "google", "microsoft", "azure", "oracle", "alibaba", "aliyun",
+    "tencent", "digitalocean", "vultr", "hetzner", "linode", "akamai", "ovh",
+    "contabo", "choopa", "datacamp", "leaseweb", "scaleway", "upcloud", "kamatera",
+    "gcore", "ibm cloud", "huawei", "hostwinds", "rackspace", "equinix", "m247",
+    "cloudflare", "fastly", "serverius", "worldstream", "online s.a.s", "ionos",
+)
+
+
 @app.post("/api/setup/test-purity")
 async def api_test_purity(payload=Body(...)):
+    if not isinstance(payload, dict):
+        return JSONResponse({"ok": False, "msg": "请求格式错误"}, status_code=400)
     if payload.get("use_current"):
         url = current_proxy()
     else:
@@ -799,38 +869,33 @@ async def api_test_purity(payload=Body(...)):
             exit_ip = r.text.strip()
         ipaddress.ip_address(exit_ip)
         async with httpx.AsyncClient(timeout=12) as c:
-            r = await c.get(
-                f"https://ip-api.com/json/{exit_ip}",
-                params={"fields": "status,country,regionName,city,isp,org,as,proxy,hosting,query"},
-            )
+            r = await c.get(f"https://ipinfo.io/{exit_ip}/json")
+            r.raise_for_status()
             info = r.json()
     except Exception:
         return JSONResponse({"ok": False, "msg": "纯度查询失败"}, status_code=400)
-    if info.get("status") != "success":
-        return JSONResponse({"ok": False, "msg": "IP 信息查询失败"}, status_code=502)
-    hosting = bool(info.get("hosting"))
-    proxied = bool(info.get("proxy"))
+    org = str(info.get("org", ""))[:120]
+    isp = str(info.get("company", {}).get("name", "") if isinstance(info.get("company"), dict) else "")[:120]
+    hosting = any(k in org.lower() for k in HOSTING_KEYWORDS)
     if hosting:
         verdict, level = "机房 IP", "bad"
         detail = "数据中心出口，Cloudflare 大概率在登录 POST 时拦截，不适合上号"
-    elif proxied:
-        verdict, level = "代理/VPN 标记", "warn"
-        detail = "被 ip-api 标记为代理，可能触发额外验证，谨慎使用"
     else:
         verdict, level = "住宅 / 家庭宽带 IP", "good"
-        detail = "未被标记为机房或代理，适合上号"
+        detail = "ASN 不属于已知机房/云厂商。免费数据源不含代理/VPN 标记检测，最终以实际上号结果为准"
     return {
         "ok": True, "ip": exit_ip, "country": str(info.get("country", ""))[:60],
-        "region": str(info.get("regionName", ""))[:60], "city": str(info.get("city", ""))[:60],
-        "isp": str(info.get("isp", ""))[:120], "org": str(info.get("org", ""))[:120],
-        "asn": str(info.get("as", ""))[:120],
-        "hosting": hosting, "proxy_flag": proxied,
+        "region": str(info.get("region", ""))[:60], "city": str(info.get("city", ""))[:60],
+        "isp": isp, "org": org, "asn": org.split(" ")[0] if org else "",
+        "hosting": hosting, "proxy_flag": False,
         "verdict": verdict, "level": level, "detail": detail,
     }
 
 
 @app.post("/api/setup/save")
 def api_setup_save(payload=Body(...)):
+    if not isinstance(payload, dict):
+        return JSONResponse({"ok": False, "msg": "请求格式错误"}, status_code=400)
     cfg = load_config()
     if "dsn" in payload or "db" in payload or "discover_handle" in payload:
         dsn, meta = resolve_dsn_payload(payload)
@@ -935,8 +1000,10 @@ def api_reauth(account_id: int):
 
 @app.post("/api/import/oauth")
 def api_import_oauth(payload=Body(...)):
-    items = payload.get("accounts") if isinstance(payload, dict) else payload
-    group_ids = payload.get("group_ids") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return JSONResponse({"ok": False, "msg": "请求格式错误"}, status_code=400)
+    items = payload.get("accounts")
+    group_ids = valid_group_ids(payload.get("group_ids"))
     if not isinstance(items, list) or not items:
         return JSONResponse({"ok": False, "msg": "空列表"}, status_code=400)
     results = []

@@ -31,7 +31,7 @@ from fastapi import FastAPI, Body, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from oauth_flow import run_oauth
+from oauth_flow import OAuthFailed, run_oauth
 
 BASE = Path(__file__).resolve().parent
 DATA_DIR = Path(os.getenv("AUTOAUTH_DATA", str(BASE / "data")))
@@ -414,8 +414,42 @@ tasks = {}
 task_order = []
 auth_queue = None
 reauth_cooldown = {}
+fail_streak = {}
+MAX_AUTO_FAILS = 8
 monitor_state = {"enabled": True, "last_run": None, "last_events": [], "last_log_ts": None}
 _discovery_cache = {}
+
+
+def mark_account_dead(email, reason):
+    """Permanent auth failure: pull the account out of scheduling and flag it
+    so the monitor never retries it automatically."""
+    row = q_one(
+        "SELECT id, extra FROM accounts WHERE deleted_at IS NULL "
+        "AND platform='openai' AND type='oauth' AND credentials->>'email'=%s LIMIT 1",
+        (email,),
+    )
+    if not row:
+        return
+    extra = dict(row["extra"] or {})
+    extra["autoauth_dead"] = True
+    extra["autoauth_dead_reason"] = reason
+    extra["autoauth_dead_at"] = datetime.now(timezone.utc).isoformat()
+    q_exec(
+        "UPDATE accounts SET status='error', schedulable=false, error_message=%s, "
+        "extra=%s, updated_at=now() WHERE id=%s",
+        (f"autoauth: {reason}", json.dumps(extra), row["id"]),
+    )
+    log.warning("account marked dead: %s (%s)", email, reason)
+
+
+def clear_account_dead(email):
+    q_exec(
+        "UPDATE accounts SET extra = extra - 'autoauth_dead' - 'autoauth_dead_reason' "
+        "- 'autoauth_dead_at', updated_at=now() "
+        "WHERE deleted_at IS NULL AND platform='openai' AND type='oauth' "
+        "AND credentials->>'email'=%s AND extra ? 'autoauth_dead'",
+        (email,),
+    )
 
 
 def _load_tasks():
@@ -492,10 +526,20 @@ async def auth_worker():
             account_id, action = apply_tokens(email, tokens, managed_mark=True)
             set_account_groups(account_id, job.get("group_ids"))
             task_done(tid, True, f"账号 {account_id} {action}")
+            fail_streak.pop(email.lower(), None)
             log.info("reauth ok: %s -> account %s", email, account_id)
+        except OAuthFailed as e:
+            task_done(tid, False, e.reason)
+            if e.permanent:
+                mark_account_dead(email, e.reason)
+                fail_streak.pop(email.lower(), None)
+            else:
+                fail_streak[email.lower()] = fail_streak.get(email.lower(), 0) + 1
+            log.warning("reauth failed: %s: %s (permanent=%s)", email, e.reason, e.permanent)
         except Exception as e:
             log.warning("reauth failed: %s: %s", email, e)
-            task_done(tid, False, "授权失败，详情见服务端日志")
+            fail_streak[email.lower()] = fail_streak.get(email.lower(), 0) + 1
+            task_done(tid, False, "授权流程异常（网络或页面结构变化），详情见服务端日志")
         finally:
             reauth_cooldown[email.lower()] = time.time()
             auth_queue.task_done()
@@ -549,10 +593,13 @@ async def monitor_tick():
     flagged = {}
     rows = q_all(
         "SELECT id, credentials->>'email' AS email, status, "
-        "coalesce(error_message,'') AS err, coalesce(temp_unschedulable_reason,'') AS temp "
+        "coalesce(error_message,'') AS err, coalesce(temp_unschedulable_reason,'') AS temp, "
+        "coalesce((extra->>'autoauth_dead')::boolean, false) AS dead "
         "FROM accounts WHERE deleted_at IS NULL AND platform='openai' AND type='oauth'"
     )
     for r in rows:
+        if r["dead"]:
+            continue
         text = f"{r['err']} {r['temp']}".lower()
         if r["status"] == "error" or any(p in text for p in AUTH_PATTERNS):
             flagged[r["id"]] = (r["email"], "db: " + (r["err"] or r["temp"] or r["status"])[:80])
@@ -563,7 +610,14 @@ async def monitor_tick():
     for account_id, _ts in events:
         if account_id in flagged:
             continue
-        row = q_one("SELECT credentials->>'email' AS email FROM accounts WHERE id=%s", (account_id,))
+        row = q_one(
+            "SELECT credentials->>'email' AS email, "
+            "coalesce((extra->>'autoauth_dead')::boolean, false) AS dead "
+            "FROM accounts WHERE id=%s AND deleted_at IS NULL",
+            (account_id,),
+        )
+        if row and row["dead"]:
+            continue
         flagged[account_id] = (row["email"] if row else None, "log: account_disabled_auth_error")
 
     monitor_state["last_events"] = []
@@ -572,8 +626,11 @@ async def monitor_tick():
             continue
         entry = {"account_id": account_id, "email": email, "reason": reason}
         cred = vault_get(email)
+        streak = fail_streak.get(email.lower(), 0)
         if not cred:
             entry["action"] = "跳过：凭证库无此账号"
+        elif streak >= MAX_AUTO_FAILS:
+            entry["action"] = f"跳过：已连续失败 {streak} 次，暂停自动重试（手动重新授权可解除）"
         elif time.time() - reauth_cooldown.get(email.lower(), 0) < REAUTH_COOLDOWN:
             entry["action"] = "跳过：冷却中"
         else:
@@ -959,6 +1016,8 @@ def api_accounts():
         "coalesce(a.temp_unschedulable_reason,'') AS temp_reason, "
         "a.temp_unschedulable_until, a.last_used_at, a.updated_at, "
         "coalesce((a.extra->>'autoauth_managed')::boolean, false) AS managed, "
+        "coalesce((a.extra->>'autoauth_dead')::boolean, false) AS dead, "
+        "coalesce(a.extra->>'autoauth_dead_reason','') AS dead_reason, "
         "coalesce((SELECT json_agg(json_build_object('id', g.id, 'name', g.name) ORDER BY g.id) "
         "          FROM account_groups ag JOIN groups g ON g.id = ag.group_id "
         "          WHERE ag.account_id = a.id AND g.deleted_at IS NULL), '[]'::json) AS groups "
@@ -980,7 +1039,10 @@ def api_reauth(account_id: int):
         return JSONResponse({"ok": False, "msg": "账号不存在或无邮箱"}, status_code=404)
     if not vault_get(row["email"]):
         return JSONResponse({"ok": False, "msg": "凭证库中没有该账号的密码/2FA，请先在导入页添加"}, status_code=400)
-    tid = enqueue_reauth(row["email"], source="手动")
+    email = row["email"]
+    clear_account_dead(email)
+    fail_streak.pop(email.lower(), None)
+    tid = enqueue_reauth(email, source="手动")
     if not tid:
         return {"ok": False, "msg": "该账号已有进行中的授权任务或队列已满"}
     return {"ok": True, "task_id": tid}

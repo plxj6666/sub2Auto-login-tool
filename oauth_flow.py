@@ -32,6 +32,42 @@ AUTH_URL = (
 )
 
 
+class OAuthFailed(Exception):
+    """Operator-facing failure. permanent=True means retrying is pointless
+    (banned account, wrong password, bad TOTP seed, phone bind required)."""
+
+    def __init__(self, reason, permanent=False):
+        self.reason = reason
+        self.permanent = permanent
+        super().__init__(reason)
+
+
+_FATAL_MARKERS = [
+    (("deactivated", "deleted or deactivated", "account_deactivated", "已被停用", "已停用", "account has been deleted"),
+     "账号已被 OpenAI 封禁或注销", True),
+    (("wrong password", "incorrect password", "密码错误", "密码不正确"),
+     "账号密码错误", True),
+    (("invalid code", "code is incorrect", "the code is incorrect", "验证码不正确"),
+     "2FA 种子不正确", True),
+]
+
+
+async def _check_fatal(page):
+    """Raise OAuthFailed when the page shows a terminal account state."""
+    try:
+        url = page.url or ""
+        if "/add-phone" in url:
+            raise OAuthFailed("OpenAI 要求绑定手机号，无法自动完成", permanent=True)
+        body = (await page.text_content("body") or "").lower()
+    except OAuthFailed:
+        raise
+    except Exception:
+        return
+    for keys, reason, permanent in _FATAL_MARKERS:
+        if any(k in body for k in keys):
+            raise OAuthFailed(reason, permanent=permanent)
+
+
 def _pkce_pair():
     verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -141,6 +177,7 @@ async def run_oauth(email, password, totp_secret, proxy="", headless=True, log=p
             log("填写密码")
             pass_sel = 'input[type="password"], input[name="password"], input#password'
             for _ in range(25):
+                await _check_fatal(page)
                 if await page.locator(pass_sel).first.is_visible():
                     break
                 await _solve_turnstile(page)
@@ -153,11 +190,13 @@ async def run_oauth(email, password, totp_secret, proxy="", headless=True, log=p
             else:
                 await page.keyboard.press("Enter")
             await asyncio.sleep(2.5)
+            await _check_fatal(page)
 
             log("填写 2FA")
             otp_sel = ('input[name="code"], input#code, input[inputmode="numeric"], '
                        'input[autocomplete="one-time-code"], input[name="mfa_code"]')
             for _ in range(25):
+                await _check_fatal(page)
                 if await page.locator(otp_sel).first.is_visible():
                     break
                 if await page.locator('text="Choose a workspace"').count() > 0:
@@ -180,6 +219,7 @@ async def run_oauth(email, password, totp_secret, proxy="", headless=True, log=p
                 if await btn.is_visible():
                     await btn.click()
                 await asyncio.sleep(2)
+                await _check_fatal(page)
 
             log("确认授权")
             for _ in range(15):
@@ -196,6 +236,7 @@ async def run_oauth(email, password, totp_secret, proxy="", headless=True, log=p
             log("等待回调")
             code = None
             for _ in range(90):
+                await _check_fatal(page)
                 code = captured["code"]
                 if code:
                     break
@@ -204,7 +245,7 @@ async def run_oauth(email, password, totp_secret, proxy="", headless=True, log=p
                     break
                 await asyncio.sleep(1)
             if not code:
-                raise RuntimeError("未拿到回调 code（页面未跳转到授权回调）")
+                raise OAuthFailed("授权流程未完成：未跳转到回调（可能 Cloudflare 拦截、页面结构变化或账号状态异常）", permanent=False)
 
             log("换取 token")
             import httpx
@@ -220,7 +261,7 @@ async def run_oauth(email, password, totp_secret, proxy="", headless=True, log=p
                     "code_verifier": verifier,
                 })
                 if resp.status_code != 200:
-                    raise RuntimeError(f"token 交换失败（HTTP {resp.status_code}）")
+                    raise OAuthFailed(f"token 交换失败（HTTP {resp.status_code}）", permanent=False)
                 data = resp.json()
 
             return {

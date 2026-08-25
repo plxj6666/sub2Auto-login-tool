@@ -145,6 +145,7 @@ function planBadge(plan) {
   return `<span class="badge ${cls}">${esc(plan || "free")}</span>`;
 }
 function statusCell(a) {
+  if (a.dead) return `<span class="inline-flex items-center gap-2 text-red-400" title="${esc(a.dead_reason || "授权确认失效")}"><span class="dot dot-bad"></span>已失效</span>`;
   if (a.status === "error") return `<span class="inline-flex items-center gap-2 text-red-400"><span class="dot dot-bad"></span>error</span>`;
   if (a.temp_reason) return `<span class="inline-flex items-center gap-2 text-amber-300" title="${esc(a.temp_reason)}"><span class="dot dot-warn"></span>临时挂起</span>`;
   if (a.status === "active") return `<span class="inline-flex items-center gap-2 text-emerald-300"><span class="dot dot-ok"></span>active</span>`;
@@ -166,7 +167,8 @@ function accountRow(a) {
     <td class="text-zinc-400">${a.schedulable ? "是" : "否"}</td>
     <td>${a.has_vault ? '<span class="badge badge-vault">已托管</span>' : '<span class="text-zinc-600">—</span>'}</td>
     <td class="text-right">
-      <button class="btn" data-action="reauth" data-id="${esc(a.id)}" ${a.has_vault ? "" : "disabled title='凭证库无此账号'"}>重新授权</button>
+      <button class="btn" data-action="reauth" data-id="${esc(a.id)}" ${a.has_vault ? "" : "disabled title='凭证库无此账号'"}>${a.dead ? "重试授权" : "重新授权"}</button>
+      ${a.dead ? `<div class="text-xs text-red-400/80 mt-1 max-w-52 text-right" style="margin-left:auto">${esc(a.dead_reason || "")}</div>` : ""}
     </td>
   </tr>`;
 }
